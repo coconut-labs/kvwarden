@@ -632,8 +632,10 @@ async def test_poller_end_to_end_against_a_real_metrics_server() -> None:
             # About 5 rounds. Slower is fine on a busy machine, faster is not.
             assert 1 <= hits - before <= 7
 
+            failures = "kvwarden_cache_pressure_poll_failures_total"
+            earlier = value(failures)
             status = 503
-            while not value("kvwarden_cache_pressure_poll_failures_total"):
+            while value(failures) == earlier:
                 await asyncio.sleep(0.01)
             assert router.cache_manager.kv_cache_pressure == 0.0
             assert value("kvwarden_kv_cache_pressure") == 0.0

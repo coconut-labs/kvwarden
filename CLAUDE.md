@@ -7,7 +7,7 @@ what. All policy lives one layer above the engine boundary.
 ## Commands
 
 ```
-pytest tests/unit/ -q        # 478 pass, no GPU
+pytest tests/unit/ -q        # 480 pass, no GPU
 ruff check src/ tests/
 ruff format --check src/ tests/
 ```

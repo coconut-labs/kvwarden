@@ -386,3 +386,15 @@ def test_recording_none_is_not_a_poll() -> None:
     snap = cm.snapshot()
     assert snap["kv_cache_pressure"] == 0.0
     assert snap["kv_cache_pressure_last_poll_ts"] == 5.0
+
+
+def test_a_line_separator_inside_a_label_does_not_split_the_line() -> None:
+    text = f'{KV_CACHE_PRESSURE_METRIC}{{model_name="a\u2028b"}} 0.4\n'
+    assert parse_cache_pressure(text) == pytest.approx(0.4)
+
+
+def test_scrape_timeout_leaves_room_for_a_saturated_engine() -> None:
+    """At 0.2 s a slow, full engine was recorded as an idle one."""
+    import kvwarden.cache.pressure as pressure_module
+
+    assert pressure_module._SCRAPE_TIMEOUT_S >= 1.0

@@ -77,7 +77,7 @@ def parse_cache_pressure(
     """
     # The parser is slow Python and runs on the loop that serves requests, so
     # it only gets the lines about this gauge.
-    lines = [line for line in text.splitlines() if metric_name in line]
+    lines = [line for line in text.split("\n") if metric_name in line]
     try:
         families = list(text_string_to_metric_families("\n".join(lines) + "\n"))
     except Exception as exc:  # malformed / truncated / not Prometheus at all
