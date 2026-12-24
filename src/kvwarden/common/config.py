@@ -125,12 +125,16 @@ class CachePressureAdmissionConfig:
                     "cache_pressure_admission.tenant_weights: tenant id "
                     f"{tenant!r} must be a string, so quote it"
                 )
-            if (
-                isinstance(weight, bool)
-                or not isinstance(weight, (int, float))
-                or not math.isfinite(weight)
-                or weight <= 0
-            ):
+            try:
+                ok = (
+                    not isinstance(weight, bool)
+                    and isinstance(weight, (int, float))
+                    and math.isfinite(weight)
+                    and weight > 0
+                )
+            except OverflowError:  # an int too large for a float
+                ok = False
+            if not ok:
                 raise ValueError(
                     f"cache_pressure_admission.tenant_weights[{tenant!r}] must "
                     f"be a finite number above 0, got {weight!r}"

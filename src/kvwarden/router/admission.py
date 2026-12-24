@@ -146,9 +146,9 @@ def compose_priority(
         weight = policy.tenant_weights.get(tenant_id, 1.0)
     if not weight > 0.0:
         # A non-positive weight is a config error, not a request to
-        # divide by zero. There is no config validator to catch it
-        # upstream yet, so fall back to uniform rather than blow up in
-        # the request path.
+        # divide by zero. Config load refuses it, but a policy can also
+        # be built in code, so fall back to uniform rather than blow up
+        # in the request path.
         weight = 1.0
 
     cost = 1.0 / weight

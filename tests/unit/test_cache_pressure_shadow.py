@@ -391,6 +391,7 @@ async def test_recorder_failures_are_logged_but_not_once_per_request(
         "{flooder: .nan}",
         "{flooder: .inf}",
         "{flooder: true}",
+        "{flooder: 1" + "0" * 400 + "}",
         "{flooder: null}",
         "{flooder: [0.25]}",
         "{123: 0.25}",
