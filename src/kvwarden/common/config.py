@@ -6,6 +6,7 @@ models, ports, GPU budget, cache tiers, tenant defaults.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -81,6 +82,110 @@ class TenantDefaults:
     scheduling: str = "fifo"
 
 
+# Fastest allowed /metrics scrape. The engine refreshes the gauge about every
+# 250 ms, so polling faster only adds load to the engine.
+MIN_POLL_INTERVAL_MS: int = 100
+MAX_POLL_INTERVAL_MS: int = 60_000
+# Far outside any useful setting. They keep the priority arithmetic finite.
+MIN_TENANT_WEIGHT: float = 1e-6
+MAX_TENANT_WEIGHT: float = 1e6
+MAX_SATURATION_CEILING: float = 1000.0
+
+
+def _is_number(value: Any) -> bool:
+    """True for a finite int or float. Bools and huge ints are refused."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:  # an int too large for a float
+        return False
+
+
+@dataclass
+class CachePressureAdmissionConfig:
+    """Cache-pressure-aware admission (T2 — issue #103).
+
+    Off by default. Enabled, it starts the engine /metrics poller and
+    records what the cache-pressure lever *would* do to each request's
+    priority. It does not change the priority handed to the
+    AdmissionController — enforcement is a later slice.
+
+    The watermarks are the RFC's placeholders, not measured values. They
+    are config rather than constants precisely because the Gate 3 probe
+    that would fix them has not landed capacity yet, and a shadow run
+    should be able to sweep the curve without a redeploy.
+    """
+
+    enabled: bool = False
+    poll_interval_ms: int = 250
+    # Pressure below which the curve is identity.
+    soft_threshold: float = 0.5
+    # Pressure at and above which the curve saturates.
+    hard_threshold: float = 0.9
+    # Maximum deficit amplification.
+    saturation_ceiling: float = 4.0
+    # Per-tenant admission *cost* weight. Lower = more expensive under
+    # pressure: cost is 1/weight. Absent tenants weigh 1.0.
+    tenant_weights: dict[str, float] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        """Refuse bad settings at load rather than per request."""
+        block = "cache_pressure_admission"
+        if not isinstance(self.enabled, bool):
+            raise ValueError(
+                f"{block}.enabled must be true or false, got {self.enabled!r}"
+            )
+        for name in (
+            "poll_interval_ms",
+            "soft_threshold",
+            "hard_threshold",
+            "saturation_ceiling",
+        ):
+            if not _is_number(getattr(self, name)):
+                raise ValueError(
+                    f"{block}.{name} must be a finite number, "
+                    f"got {getattr(self, name)!r}"
+                )
+        if not MIN_POLL_INTERVAL_MS <= self.poll_interval_ms <= MAX_POLL_INTERVAL_MS:
+            raise ValueError(
+                f"{block}.poll_interval_ms must be from {MIN_POLL_INTERVAL_MS} "
+                f"to {MAX_POLL_INTERVAL_MS}, got {self.poll_interval_ms!r}"
+            )
+        if not 0.0 <= self.soft_threshold < self.hard_threshold <= 1.0:
+            raise ValueError(
+                f"{block} needs 0 <= soft_threshold < hard_threshold <= 1, "
+                f"got {self.soft_threshold!r} and {self.hard_threshold!r}"
+            )
+        if not 1.0 <= self.saturation_ceiling <= MAX_SATURATION_CEILING:
+            raise ValueError(
+                f"{block}.saturation_ceiling must be from 1 to "
+                f"{MAX_SATURATION_CEILING:g}, got {self.saturation_ceiling!r}"
+            )
+        weights = self.tenant_weights
+        if not isinstance(weights, dict):
+            raise ValueError(
+                "cache_pressure_admission.tenant_weights must map tenant ids "
+                f"to numbers, got {weights!r}"
+            )
+        for tenant, weight in weights.items():
+            # Tenant ids come from a header, so an unquoted numeric YAML key
+            # would never match one.
+            if not isinstance(tenant, str):
+                raise ValueError(
+                    "cache_pressure_admission.tenant_weights: tenant id "
+                    f"{tenant!r} must be a string, so quote it"
+                )
+            if not (
+                _is_number(weight) and MIN_TENANT_WEIGHT <= weight <= MAX_TENANT_WEIGHT
+            ):
+                raise ValueError(
+                    f"cache_pressure_admission.tenant_weights[{tenant!r}] must "
+                    f"be a number from {MIN_TENANT_WEIGHT:g} to "
+                    f"{MAX_TENANT_WEIGHT:g}, got {weight!r}"
+                )
+
+
 @dataclass
 class KVWardenConfig:
     """Top-level KVWarden configuration."""
@@ -91,6 +196,9 @@ class KVWardenConfig:
     models: list[ModelConfig] = field(default_factory=list)
     cache: CacheConfig = field(default_factory=CacheConfig)
     tenant_defaults: TenantDefaults = field(default_factory=TenantDefaults)
+    cache_pressure_admission: CachePressureAdmissionConfig = field(
+        default_factory=CachePressureAdmissionConfig
+    )
     max_concurrent: int = 128
     admission_queue_size: int = 1024
     engine_start_timeout_s: int = 300
@@ -125,6 +233,19 @@ class KVWardenConfig:
         tenant_defaults = (
             TenantDefaults(**tenant_raw) if tenant_raw else TenantDefaults()
         )
+        # Threaded explicitly. `from_yaml` is `raw.get()` with defaults and
+        # has no validator, so a block that isn't read here parses as a
+        # silent no-op and looks like the feature is broken.
+        pressure_raw = raw.get("cache_pressure_admission", {})
+        if pressure_raw and not isinstance(pressure_raw, dict):
+            raise ValueError(
+                f"cache_pressure_admission must be a block, got {pressure_raw!r}"
+            )
+        cache_pressure_admission = (
+            CachePressureAdmissionConfig(**pressure_raw)
+            if pressure_raw
+            else CachePressureAdmissionConfig()
+        )
 
         return cls(
             host=raw.get("host", "0.0.0.0"),
@@ -133,6 +254,7 @@ class KVWardenConfig:
             models=models,
             cache=cache,
             tenant_defaults=tenant_defaults,
+            cache_pressure_admission=cache_pressure_admission,
             max_concurrent=raw.get("max_concurrent", 128),
             admission_queue_size=raw.get("admission_queue_size", 1024),
             engine_start_timeout_s=raw.get("engine_start_timeout_s", 300),

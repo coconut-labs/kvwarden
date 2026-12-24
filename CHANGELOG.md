@@ -6,11 +6,19 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the pro
 
 ## [Unreleased]
 
+### Added
+
+- **Cache-pressure admission, shadow mode.** New `cache_pressure_admission` config block, disabled by default. Enabled, it polls each loaded engine's `/metrics` for `vllm:kv_cache_usage_perc`, surfaces the reading at `/status` under `cache.kv_cache_pressure`, and records what the pressure lever *would* do to each request's priority — `kvwarden_kv_cache_pressure`, `kvwarden_cache_pressure_scale`, `kvwarden_shadow_priority_delta`, `kvwarden_cache_pressure_poll_failures_total`, `kvwarden_cache_pressure_poller_up`. Disabled, `/status` and `/metrics` are unchanged. The priority handed to the admission gate is unchanged; enforcement is a later slice, and should not land before a probe replaces the curve's placeholder watermarks with measured ones. A failure while recording is logged, and never fails the request or holds its tenant slot. The block is checked when the config loads: `tenant_weights` from 1e-6 to 1e6, `poll_interval_ms` from 100 to 60000, `0 <= soft_threshold < hard_threshold <= 1`, `saturation_ceiling` from 1 to 1000. The reading is the highest across all loaded models, not one per model. The recorded priority never falls as pressure rises, for any weight. Only tenants listed in `tenant_weights` get their own metric label; the rest share `other`. Sample config: [`configs/t2_cache_pressure_shadow.yaml`](configs/t2_cache_pressure_shadow.yaml). Refs [#103](https://github.com/coconut-labs/kvwarden/issues/103).
+
+### Fixed
+
+- **Request slots no longer leak before admission.** A `max_tokens` of `null`, or one sent as text, failed the request with a 500 and kept its tenant slot until restart. A request cancelled while waiting for the engine also kept its tenant slot, and could keep an engine slot too. So could a wait that timed out in the same moment it was admitted, and a stream cancelled while its engine connection was closing. All of these now give their slots back. `null` is treated like a missing `max_tokens`. A `max_tokens` that is not a number is scheduled last. In both cases the body reaches the engine unchanged, and the engine decides whether it is valid.
+
 ### Planned for v0.2.0 (mid-June 2026)
 
 - **Cache-pressure-aware admission.** kvwarden polls vLLM's `vllm:kv_cache_usage_perc` gauge (250 ms cadence) and scales admission priority by engine cache load. Same budget gate, smarter gating. Honest scope: 0.2 reacts to *global* cache pressure, not per-tenant pressure (the gauge has no tenant label). Per-tenant cache visibility waits on the LMCache substrate in 0.3+. RFC: [`docs/rfcs/T2-cache-pressure-admission.md`](docs/rfcs/T2-cache-pressure-admission.md). Tracker: [#103](https://github.com/coconut-labs/kvwarden/issues/103). Gated on the M4 Path C measure-first probe (2026-05-13 → 2026-05-19).
 
-## [0.1.6] — unreleased — dependency hygiene
+## [0.1.6] — 2026-08-08 — dependency hygiene
 
 Maintenance release. No behaviour change to the router, the admission gate, or the tenant budget — every published number still stands and no bench was re-run. What changed is the dependency surface and the CI gates around it.
 
@@ -108,7 +116,8 @@ Prior to the 2026-04-22 rename, the same codebase shipped on PyPI under the [`in
 - **infergrid 0.1.2** (2026-04-20) — Interactive `serve` wizard, offline `man [topic]` help, `doctor` env sanity check, rich-table CLI output, durable `__version__` via `importlib.metadata`.
 - **infergrid 0.1.1** (2026-04-20) — `pyproject.toml` TOML structure fix that broke `pip install -e .` on some Python builds.
 
-[Unreleased]: https://github.com/coconut-labs/kvwarden/compare/v0.1.5...HEAD
+[Unreleased]: https://github.com/coconut-labs/kvwarden/compare/v0.1.6...HEAD
+[0.1.6]: https://github.com/coconut-labs/kvwarden/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/coconut-labs/kvwarden/releases/tag/v0.1.5
 [0.1.4]: https://github.com/coconut-labs/kvwarden/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/coconut-labs/kvwarden/compare/v0.0.1...v0.1.3

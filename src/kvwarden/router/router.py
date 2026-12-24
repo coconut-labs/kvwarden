@@ -23,12 +23,14 @@ import aiohttp
 from aiohttp import web
 
 from kvwarden.cache.manager import CacheManager
+from kvwarden.cache.pressure import CachePressurePoller
 from kvwarden.common.config import KVWardenConfig, ModelConfig
 from kvwarden.common.metrics import MetricsCollector
 from kvwarden.engines.base import EngineAdapter, EngineCircuitOpenError
 from kvwarden.engines.sglang_adapter.adapter import SGLangAdapter
 from kvwarden.engines.vllm_adapter.adapter import VLLMAdapter
 from kvwarden.router.admission import AdmissionController, AdmissionTimeoutError
+from kvwarden.router.shadow import CachePressureShadow
 from kvwarden.tenant.manager import TenantManager
 
 logger = logging.getLogger(__name__)
@@ -74,7 +76,23 @@ def _approx_tokens_in(payload: dict[str, Any]) -> int:
     return len(text.split())
 
 
-def classify_request_length(max_tokens: int, input_tokens: int = 0) -> str:
+def _bucket_max_tokens(payload: dict[str, Any]) -> float:
+    """Output length to use for scheduling. Never raises.
+
+    The body goes to the engine unchanged and the engine validates it, so
+    this only has to pick a queue position. Missing and null both mean the
+    client set no limit. Anything that is not a number goes last: a length
+    we cannot read must not be a way to jump the queue.
+    """
+    value = payload.get("max_tokens")
+    if value is None:
+        return 256
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return math.inf
+    return value
+
+
+def classify_request_length(max_tokens: float, input_tokens: int = 0) -> str:
     """Classify a request into a length bucket.
 
     Uses the larger of max_tokens and input_tokens for bucketing.
@@ -225,6 +243,30 @@ class WorkloadRouter:
         self._load_locks: dict[str, asyncio.Lock] = {}
         self._load_locks_guard = asyncio.Lock()
 
+        # Cache-pressure admission (T2 — issue #103). Shadow-only: the
+        # poller feeds the cache manager and the recorder reports what the
+        # lever would have done. Neither touches the priority handed to the
+        # AdmissionController. Both stay None when the block is disabled,
+        # so nothing runs and no Prometheus series are registered.
+        self._cache_pressure_shadow: CachePressureShadow | None = None
+        self._cache_pressure_poller: CachePressurePoller | None = None
+        self._cache_pressure_task: asyncio.Task[None] | None = None
+        pressure_cfg = config.cache_pressure_admission
+        if pressure_cfg.enabled:
+            self._cache_pressure_shadow = CachePressureShadow(
+                pressure_cfg, registry=self.metrics._registry
+            )
+            self._cache_pressure_poller = CachePressurePoller(
+                cache_manager=self.cache_manager,
+                # A callable, not a list: models load and unload while the
+                # poller runs.
+                endpoints=lambda: [
+                    state.adapter.metrics_url for state in self._models.values()
+                ],
+                interval_s=pressure_cfg.poll_interval_ms / 1000.0,
+                on_reading=self._cache_pressure_shadow.observe_poll,
+            )
+
     # ------------------------------------------------------------------
     # Lifecycle
     # ------------------------------------------------------------------
@@ -242,6 +284,16 @@ class WorkloadRouter:
                     name=f"worker-{bucket_name}-{i}",
                 )
                 self._workers.append(task)
+
+        if self._cache_pressure_poller is not None and (
+            self._cache_pressure_task is None or self._cache_pressure_task.done()
+        ):
+            self._cache_pressure_task = asyncio.create_task(
+                self._cache_pressure_poller.run(), name="cache-pressure-poller"
+            )
+            if self._cache_pressure_shadow is not None:
+                self._cache_pressure_shadow.set_poller_up(True)
+            self._cache_pressure_task.add_done_callback(self._on_poller_done)
 
         # Pre-load configured models. Sequentially — concurrent
         # adapter.start() calls would compete for GPU memory.
@@ -270,9 +322,30 @@ class WorkloadRouter:
                 len(self._workers),
             )
 
+    def _on_poller_done(self, task: asyncio.Task[None]) -> None:
+        """Make the end of the poll task visible, whatever ended it.
+
+        The loop handles its own errors, so ending without being cancelled
+        is a bug. The last reading is dropped, because a frozen value would
+        look like an engine stuck at that pressure.
+        """
+        if self._cache_pressure_shadow is not None:
+            self._cache_pressure_shadow.set_poller_up(False)
+        self.cache_manager.record_kv_cache_pressure(None)
+        if not task.cancelled():
+            logger.error(
+                "cache-pressure poller stopped; readings are off until restart",
+                exc_info=task.exception(),
+            )
+
     async def stop(self) -> None:
         """Stop all queue workers and engine subprocesses."""
         self._running = False
+
+        if self._cache_pressure_task is not None:
+            self._cache_pressure_task.cancel()
+            await asyncio.gather(self._cache_pressure_task, return_exceptions=True)
+            self._cache_pressure_task = None
 
         # Cancel workers
         for task in self._workers:
@@ -455,32 +528,61 @@ class WorkloadRouter:
                 f"Tenant {tenant_id!r} has exceeded its request budget"
             )
 
-        # Determine admission priority. Two disciplines:
-        #   "fifo" (default) — length-bucketed priority only (short < long)
-        #   "drr" — deficit round-robin: tenant with more in-flight requests
-        #     waits behind quieter tenants. priority_score() already counts
-        #     this request (try_acquire above incremented active_requests).
-        max_tokens = payload.get("max_tokens", 256)
-        bucket = classify_request_length(max_tokens)
-        bucket_priority = BUCKET_PRIORITY.get(bucket, 1)
-        if self.config.tenant_defaults.scheduling == "drr":
-            tenant_record = await self.tenant_manager.get_tenant(tenant_id)
-            tenant_score = tenant_record.priority_score() if tenant_record else 1
-            # Tenant deficit dominates; bucket breaks ties within tenant tier.
-            priority = tenant_score * 100 + bucket_priority
-        else:
-            priority = bucket_priority
+        # The tenant slot is held from here on. Until admission succeeds, every
+        # way out has to give it back, cancellation included.
+        try:
+            # Determine admission priority. Two disciplines:
+            #   "fifo" (default) — length-bucketed priority only (short < long)
+            #   "drr" — deficit round-robin: tenant with more in-flight requests
+            #     waits behind quieter tenants. priority_score() already counts
+            #     this request (try_acquire above incremented active_requests).
+            bucket = classify_request_length(_bucket_max_tokens(payload))
+            bucket_priority = BUCKET_PRIORITY.get(bucket, 1)
+            deficit: int | None = None
+            if self.config.tenant_defaults.scheduling == "drr":
+                tenant_record = await self.tenant_manager.get_tenant(tenant_id)
+                tenant_score = tenant_record.priority_score() if tenant_record else 1
+                # Tenant deficit dominates; bucket breaks ties within tenant tier.
+                deficit = tenant_score * 100
+                priority = deficit + bucket_priority
+            else:
+                priority = bucket_priority
 
-        # Admission control -- wait for engine capacity
-        admitted = await self.admission_controller.acquire(
-            priority=priority, timeout=30.0
-        )
-        if not admitted:
-            await self.tenant_manager.release_for_tenant(tenant_id)
-            raise AdmissionTimeoutError(
-                queue_depth=self.admission_controller.queue_depth,
-                in_flight=self.admission_controller.in_flight,
+            # Cache-pressure admission, shadow only (T2 — issue #103). Records
+            # what the lever would have done to `deficit`; `priority` above is
+            # what actually reaches the AdmissionController, unchanged.
+            #
+            # The deficit is computed here even under fifo, where the live path
+            # has none. Otherwise a shadow run on the default discipline would
+            # report zeros and read as "the feature is dead" rather than "this
+            # discipline has no deficit to amplify".
+            #
+            # A measurement must never fail the request it measures.
+            if self._cache_pressure_shadow is not None:
+                try:
+                    if deficit is None:
+                        record = await self.tenant_manager.get_tenant(tenant_id)
+                        deficit = (record.priority_score() if record else 1) * 100
+                    self._cache_pressure_shadow.record(
+                        tenant_id=tenant_id,
+                        base_priority=deficit,
+                        pressure=self.cache_manager.kv_cache_pressure,
+                    )
+                except Exception as exc:
+                    self._cache_pressure_shadow.note_record_failure(exc)
+
+            # Admission control -- wait for engine capacity
+            admitted = await self.admission_controller.acquire(
+                priority=priority, timeout=30.0
             )
+            if not admitted:
+                raise AdmissionTimeoutError(
+                    queue_depth=self.admission_controller.queue_depth,
+                    in_flight=self.admission_controller.in_flight,
+                )
+        except BaseException:
+            await self.tenant_manager.release_for_tenant(tenant_id)
+            raise
 
         # If we leave this scope without handing the slot to the streaming
         # wrapper below, release it ourselves. The wrapper sets `released=True`
@@ -648,38 +750,42 @@ class WorkloadRouter:
             # Re-raise so the outer handle_request can return 504 to client.
             raise
         finally:
-            if hasattr(inner, "aclose"):
-                try:
-                    await inner.aclose()
-                except Exception:
-                    pass
-            elapsed_real = time.monotonic() - start_time
-            state.total_latency_s += elapsed_real
+            # The close and the accounting below can be cancelled while they
+            # wait, so the release gets a finally of its own.
             try:
-                self.metrics.record_request(
-                    model=model_id,
-                    tenant=tenant_id,
-                    status=status,
-                    latency_s=elapsed_real,
-                    engine=state.config.engine,
-                    tokens_in=tokens_in,
-                    tokens_out=sse_frames,
-                )
-                await self.tenant_manager.record_completion(
-                    tenant_id,
-                    tokens_in=tokens_in,
-                    tokens_out=sse_frames,
-                    gpu_seconds=elapsed_real,
-                )
-            except Exception as exc:
-                logger.warning(
-                    "stream metrics record failed model=%s tenant=%s: %s",
-                    model_id,
-                    tenant_id,
-                    exc,
-                )
-            self.admission_controller.release()
-            await self.tenant_manager.release_for_tenant(tenant_id)
+                if hasattr(inner, "aclose"):
+                    try:
+                        await inner.aclose()
+                    except Exception:
+                        pass
+                elapsed_real = time.monotonic() - start_time
+                state.total_latency_s += elapsed_real
+                try:
+                    self.metrics.record_request(
+                        model=model_id,
+                        tenant=tenant_id,
+                        status=status,
+                        latency_s=elapsed_real,
+                        engine=state.config.engine,
+                        tokens_in=tokens_in,
+                        tokens_out=sse_frames,
+                    )
+                    await self.tenant_manager.record_completion(
+                        tenant_id,
+                        tokens_in=tokens_in,
+                        tokens_out=sse_frames,
+                        gpu_seconds=elapsed_real,
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        "stream metrics record failed model=%s tenant=%s: %s",
+                        model_id,
+                        tenant_id,
+                        exc,
+                    )
+            finally:
+                self.admission_controller.release()
+                await self.tenant_manager.release_for_tenant(tenant_id)
 
     async def enqueue_request(
         self,
@@ -702,8 +808,7 @@ class WorkloadRouter:
         Returns:
             The eventual response (awaited from the internal future).
         """
-        max_tokens = payload.get("max_tokens", 256)
-        bucket = classify_request_length(max_tokens)
+        bucket = classify_request_length(_bucket_max_tokens(payload))
 
         request = PendingRequest(
             request_id=f"{model_id}-{time.monotonic_ns()}",
@@ -1006,11 +1111,18 @@ class WorkloadRouter:
         Returns:
             Dictionary with models, queues, cache, and tenant data.
         """
+        cache = self.cache_manager.snapshot()
+        if self._cache_pressure_shadow is None:
+            # Off means /status looks exactly as it did before the feature.
+            # The cache manager always reports both keys, and only the router
+            # knows whether the feature is on.
+            cache.pop("kv_cache_pressure", None)
+            cache.pop("kv_cache_pressure_last_poll_ts", None)
         return {
             "loaded_models": self.model_stats(),
             "queue_depths": self.queue_depths(),
             "admission": self.admission_controller.stats,
-            "cache": self.cache_manager.snapshot(),
+            "cache": cache,
             "tenants": self.tenant_manager.snapshot(),
             "metrics": self.metrics.snapshot(),
         }

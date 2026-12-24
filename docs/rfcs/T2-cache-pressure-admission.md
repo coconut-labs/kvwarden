@@ -71,6 +71,8 @@ Engine adapter responsibility: at startup, advertise the engine's Prometheus end
 
 Multi-instance behavior is decided here for clarity: when kvwarden routes across multiple engine instances of the same model, the snapshot's `kv_cache_pressure` is the **max across instances** that hold the candidate model. Composition against per-tenant deficit therefore reflects worst-case engine pressure for the route, not an average that could mask one saturated engine. Cross-model pressure is reported per `model_name` as today's `model_blocks` already is. Engine restart drops the cached value; soft degrade applies for one poll cycle until the post-restart endpoint responds.
 
+> **Amended 2026-12-24.** Slice 1 (shadow mode) takes one maximum across every loaded model and does not report pressure per `model_name`. That is enough to record with one model loaded. Enforcement needs the per-model reading first. The startup smoke-check in §Risks is not built either: a missing gauge shows up as a climbing `kvwarden_cache_pressure_poll_failures_total`.
+
 ### Admission integration
 
 `AdmissionController.acquire(priority: int, timeout: float)` stays an `int` priority. The composition happens upstream — at the router, where today's DRR ordering at `router.py:463-467` builds the priority integer. The W4 change extends that composition.
@@ -108,6 +110,8 @@ Two invariants the scaling function preserves across any tuning pass:
 ### Reused surface from PR #115
 
 PR #115 landed `TenantPolicy` and `tenant_id` on `CacheBlock`. Both stay. The semantics of `TenantPolicy.tenant_weights` shift from "eviction weight" → "admission cost weight": a per-tenant multiplier on `tenant_deficit_score` under cache pressure. A flooder configured at weight 0.25 contributes 0.25× as much to its own priority under saturation, evicting it from the admit gate faster than its DRR deficit alone would.
+
+> **Amended 2026-12-24.** The sentence above has the direction wrong. The weight is an admission cost weight and cost is `1 / weight`, so a flooder at weight 0.25 is 4× more expensive at saturation, not 0.25×. The pinned tests always said so. For weights above 1.0 the weight divides only the amplification, `base * (1 + (scale - 1) / weight)`. Dividing the whole product made a heavily weighted tenant's priority fall as the cache filled, which breaks "monotone non-decreasing in pressure".
 
 `tenant_id` on `CacheBlock` has no semantic role in T2 v0.2. It stays because v0.3 trace-replay tooling (the Path A1 carry-over, queued explicitly) needs per-block tenant attribution to replay captured traces against alternative policies offline.
 
