@@ -291,6 +291,27 @@ class TestAdmissionCancellation:
         assert ac.in_flight == 0
         assert ac.queue_depth == 0
 
+    async def test_cancelled_waiter_does_not_admit_the_next_one(self) -> None:
+        """It never had a slot, so it has none to pass on."""
+        ac = AdmissionController(max_concurrent=1, queue_size=16)
+        assert await ac.acquire(timeout=1.0)
+
+        first = asyncio.create_task(ac.acquire(timeout=5.0))
+        await asyncio.sleep(0)
+        second = asyncio.create_task(ac.acquire(timeout=5.0))
+        await asyncio.sleep(0)
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        await asyncio.sleep(0.01)
+
+        assert not second.done()
+        assert ac.in_flight == 1
+        ac.release()
+        assert await second is True
+        ac.release()
+        assert ac.in_flight == 0
+
     async def test_cancelled_after_handoff_gives_the_slot_back(self) -> None:
         ac = AdmissionController(max_concurrent=1, queue_size=16)
         assert await ac.acquire(timeout=1.0)

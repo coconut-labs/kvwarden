@@ -360,7 +360,10 @@ class AdmissionController:
 
         # Wait outside the lock for admission
         try:
-            await asyncio.wait_for(entry.event.wait(), timeout=timeout)
+            # Not wait_for: on Python 3.11 it swallows a cancel that arrives
+            # just after the slot was handed over.
+            async with asyncio.timeout(timeout):
+                await entry.event.wait()
         except asyncio.TimeoutError:
             # release() may have handed us the slot in the same loop iteration
             # that the timeout fired. Then it is ours, so fall through.

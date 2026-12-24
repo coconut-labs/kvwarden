@@ -355,6 +355,55 @@ class TestTenantSlotRelease:
             )
         assert self._held(router) == (0, 0)
 
+    async def test_enqueue_accepts_odd_max_tokens(self) -> None:
+        router = self._make_router()
+        task = asyncio.create_task(
+            router.enqueue_request("m", "/v1/completions", {"max_tokens": None})
+        )
+        while router.queue_depths()["short"] == 0:
+            assert not task.done()
+            await asyncio.sleep(0)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+    async def test_cancelled_while_closing_the_engine_stream(self) -> None:
+        """Closing the engine connection can wait. A cancel that lands there
+        must not skip the release."""
+        router = self._make_router()
+        closing = asyncio.Event()
+
+        class SlowToClose:
+            def __aiter__(self) -> "SlowToClose":
+                return self
+
+            async def __anext__(self) -> bytes:
+                raise StopAsyncIteration
+
+            async def aclose(self) -> None:
+                closing.set()
+                await asyncio.sleep(60)
+
+        router._models["m"].adapter.forward_request = AsyncMock(
+            return_value=SlowToClose()
+        )
+        stream = await router.route_request(
+            "m", "/v1/completions", {"model": "m"}, tenant_id="t", stream=True
+        )
+
+        async def consume() -> None:
+            async for _ in stream:
+                pass
+
+        task = asyncio.create_task(consume())
+        await asyncio.wait_for(closing.wait(), timeout=5)
+        assert self._held(router) == (1, 1)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        assert self._held(router) == (0, 0)
+        assert router.admission_controller.in_flight == 0
+
     async def test_null_max_tokens_over_http(self) -> None:
         router = self._make_router()
         app = web.Application()
