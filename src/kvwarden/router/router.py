@@ -668,38 +668,42 @@ class WorkloadRouter:
             # Re-raise so the outer handle_request can return 504 to client.
             raise
         finally:
-            if hasattr(inner, "aclose"):
-                try:
-                    await inner.aclose()
-                except Exception:
-                    pass
-            elapsed_real = time.monotonic() - start_time
-            state.total_latency_s += elapsed_real
+            # The close and the accounting below can be cancelled while they
+            # wait, so the release gets a finally of its own.
             try:
-                self.metrics.record_request(
-                    model=model_id,
-                    tenant=tenant_id,
-                    status=status,
-                    latency_s=elapsed_real,
-                    engine=state.config.engine,
-                    tokens_in=tokens_in,
-                    tokens_out=sse_frames,
-                )
-                await self.tenant_manager.record_completion(
-                    tenant_id,
-                    tokens_in=tokens_in,
-                    tokens_out=sse_frames,
-                    gpu_seconds=elapsed_real,
-                )
-            except Exception as exc:
-                logger.warning(
-                    "stream metrics record failed model=%s tenant=%s: %s",
-                    model_id,
-                    tenant_id,
-                    exc,
-                )
-            self.admission_controller.release()
-            await self.tenant_manager.release_for_tenant(tenant_id)
+                if hasattr(inner, "aclose"):
+                    try:
+                        await inner.aclose()
+                    except Exception:
+                        pass
+                elapsed_real = time.monotonic() - start_time
+                state.total_latency_s += elapsed_real
+                try:
+                    self.metrics.record_request(
+                        model=model_id,
+                        tenant=tenant_id,
+                        status=status,
+                        latency_s=elapsed_real,
+                        engine=state.config.engine,
+                        tokens_in=tokens_in,
+                        tokens_out=sse_frames,
+                    )
+                    await self.tenant_manager.record_completion(
+                        tenant_id,
+                        tokens_in=tokens_in,
+                        tokens_out=sse_frames,
+                        gpu_seconds=elapsed_real,
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        "stream metrics record failed model=%s tenant=%s: %s",
+                        model_id,
+                        tenant_id,
+                        exc,
+                    )
+            finally:
+                self.admission_controller.release()
+                await self.tenant_manager.release_for_tenant(tenant_id)
 
     async def enqueue_request(
         self,

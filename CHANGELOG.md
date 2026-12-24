@@ -8,7 +8,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the pro
 
 ### Fixed
 
-- **Request slots no longer leak before admission.** A `max_tokens` of `null`, or one sent as text, failed the request with a 500 and kept its tenant slot until restart. A request cancelled while waiting for the engine also kept its tenant slot, and could keep an engine slot too. So could a wait that timed out in the same moment it was admitted. All of these now give their slots back. `null` is treated like a missing `max_tokens`. A `max_tokens` that is not a number is scheduled last. In both cases the body reaches the engine unchanged, and the engine decides whether it is valid.
+- **Request slots no longer leak before admission.** A `max_tokens` of `null`, or one sent as text, failed the request with a 500 and kept its tenant slot until restart. A request cancelled while waiting for the engine also kept its tenant slot, and could keep an engine slot too. So could a wait that timed out in the same moment it was admitted, and a stream cancelled while its engine connection was closing. All of these now give their slots back. `null` is treated like a missing `max_tokens`. A `max_tokens` that is not a number is scheduled last. In both cases the body reaches the engine unchanged, and the engine decides whether it is valid.
 
 ### Planned for v0.2.0 (mid-June 2026)
 
