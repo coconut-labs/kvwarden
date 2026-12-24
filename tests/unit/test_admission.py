@@ -269,6 +269,80 @@ class TestAdmissionTimeout:
 
 
 # ---------------------------------------------------------------------------
+# Cancellation
+# ---------------------------------------------------------------------------
+
+
+class TestAdmissionCancellation:
+    """A waiter that goes away must not take an engine slot with it."""
+
+    async def test_cancelled_waiter_is_skipped_on_release(self) -> None:
+        ac = AdmissionController(max_concurrent=1, queue_size=16)
+        assert await ac.acquire(timeout=1.0)
+
+        waiter = asyncio.create_task(ac.acquire(timeout=5.0))
+        await asyncio.sleep(0)
+        assert ac.queue_depth == 1
+        waiter.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiter
+
+        ac.release()
+        assert ac.in_flight == 0
+        assert ac.queue_depth == 0
+
+    async def test_cancelled_after_handoff_gives_the_slot_back(self) -> None:
+        ac = AdmissionController(max_concurrent=1, queue_size=16)
+        assert await ac.acquire(timeout=1.0)
+
+        waiter = asyncio.create_task(ac.acquire(timeout=5.0))
+        await asyncio.sleep(0)
+        # release() hands the slot over, then the waiter is cancelled before
+        # it gets to run.
+        ac.release()
+        waiter.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiter
+
+        assert ac.in_flight == 0
+
+    async def test_cancelled_after_handoff_passes_the_slot_on(self) -> None:
+        ac = AdmissionController(max_concurrent=1, queue_size=16)
+        assert await ac.acquire(timeout=1.0)
+
+        first = asyncio.create_task(ac.acquire(timeout=5.0))
+        await asyncio.sleep(0)
+        second = asyncio.create_task(ac.acquire(timeout=5.0))
+        await asyncio.sleep(0)
+        ac.release()
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+
+        assert await asyncio.wait_for(second, timeout=1.0) is True
+        assert ac.in_flight == 1
+        ac.release()
+        assert ac.in_flight == 0
+
+    async def test_timeout_that_races_a_handoff_keeps_the_slot(self) -> None:
+        """Handoff and timeout land in the same loop iteration, handoff first."""
+        ac = AdmissionController(max_concurrent=1, queue_size=16)
+        assert await ac.acquire(timeout=1.0)
+
+        waiter = asyncio.create_task(ac.acquire(timeout=0.03))
+        await asyncio.sleep(0)
+        asyncio.get_running_loop().call_later(0.01, ac.release)
+        time.sleep(0.06)  # block the loop so both timers are due together
+
+        # The slot was handed over, so the caller owns it and must be told so.
+        assert await waiter is True
+        assert ac.stats["total_timed_out"] == 0
+        assert ac.in_flight == 1
+        ac.release()
+        assert ac.in_flight == 0
+
+
+# ---------------------------------------------------------------------------
 # Stats reporting
 # ---------------------------------------------------------------------------
 

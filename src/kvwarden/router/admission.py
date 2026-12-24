@@ -167,7 +167,7 @@ class _QueueEntry:
         priority: Lower values are dequeued first.
         sequence: Monotonic counter for FIFO tie-breaking.
         event: Signalled when the request is admitted.
-        cancelled: Set to True if the waiter timed out.
+        cancelled: Set to True if the waiter timed out or was cancelled.
     """
 
     priority: int
@@ -349,11 +349,22 @@ class AdmissionController:
         try:
             await asyncio.wait_for(entry.event.wait(), timeout=timeout)
         except asyncio.TimeoutError:
-            entry.cancelled = True
-            self._total_timed_out += 1
-            self._record_rejection("timeout")
-            self._update_queue_depth_metric()
-            return False
+            # release() may have handed us the slot in the same loop iteration
+            # that the timeout fired. Then it is ours, so fall through.
+            if not entry.event.is_set():
+                entry.cancelled = True
+                self._total_timed_out += 1
+                self._record_rejection("timeout")
+                self._update_queue_depth_metric()
+                return False
+        except BaseException:
+            # The caller is gone (cancelled). Pass on a slot we were already
+            # handed, or make sure release() never hands us one.
+            if entry.event.is_set():
+                self.release()
+            else:
+                entry.cancelled = True
+            raise
 
         # Admitted via release()
         wait_elapsed = time.monotonic() - wait_start
@@ -384,7 +395,7 @@ class AdmissionController:
                 return
 
             if entry.cancelled:
-                # Skip cancelled entries (timed-out waiters)
+                # Skip entries whose waiter timed out or was cancelled
                 continue
 
             # Transfer the slot to this waiter (in_flight stays the same)

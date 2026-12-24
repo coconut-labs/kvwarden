@@ -76,7 +76,23 @@ def _approx_tokens_in(payload: dict[str, Any]) -> int:
     return len(text.split())
 
 
-def classify_request_length(max_tokens: int, input_tokens: int = 0) -> str:
+def _bucket_max_tokens(payload: dict[str, Any]) -> float:
+    """Output length to use for scheduling. Never raises.
+
+    The body goes to the engine unchanged and the engine validates it, so
+    this only has to pick a queue position. Missing and null both mean the
+    client set no limit. Anything that is not a number goes last: a length
+    we cannot read must not be a way to jump the queue.
+    """
+    value = payload.get("max_tokens")
+    if value is None:
+        return 256
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return math.inf
+    return value
+
+
+def classify_request_length(max_tokens: float, input_tokens: int = 0) -> str:
     """Classify a request into a length bucket.
 
     Uses the larger of max_tokens and input_tokens for bucketing.
@@ -491,59 +507,61 @@ class WorkloadRouter:
                 f"Tenant {tenant_id!r} has exceeded its request budget"
             )
 
-        # Determine admission priority. Two disciplines:
-        #   "fifo" (default) — length-bucketed priority only (short < long)
-        #   "drr" — deficit round-robin: tenant with more in-flight requests
-        #     waits behind quieter tenants. priority_score() already counts
-        #     this request (try_acquire above incremented active_requests).
-        max_tokens = payload.get("max_tokens", 256)
-        bucket = classify_request_length(max_tokens)
-        bucket_priority = BUCKET_PRIORITY.get(bucket, 1)
-        deficit: int | None = None
-        if self.config.tenant_defaults.scheduling == "drr":
-            tenant_record = await self.tenant_manager.get_tenant(tenant_id)
-            tenant_score = tenant_record.priority_score() if tenant_record else 1
-            # Tenant deficit dominates; bucket breaks ties within tenant tier.
-            deficit = tenant_score * 100
-            priority = deficit + bucket_priority
-        else:
-            priority = bucket_priority
+        # The tenant slot is held from here on. Until admission succeeds, every
+        # way out has to give it back, cancellation included.
+        try:
+            # Determine admission priority. Two disciplines:
+            #   "fifo" (default) — length-bucketed priority only (short < long)
+            #   "drr" — deficit round-robin: tenant with more in-flight requests
+            #     waits behind quieter tenants. priority_score() already counts
+            #     this request (try_acquire above incremented active_requests).
+            bucket = classify_request_length(_bucket_max_tokens(payload))
+            bucket_priority = BUCKET_PRIORITY.get(bucket, 1)
+            deficit: int | None = None
+            if self.config.tenant_defaults.scheduling == "drr":
+                tenant_record = await self.tenant_manager.get_tenant(tenant_id)
+                tenant_score = tenant_record.priority_score() if tenant_record else 1
+                # Tenant deficit dominates; bucket breaks ties within tenant tier.
+                deficit = tenant_score * 100
+                priority = deficit + bucket_priority
+            else:
+                priority = bucket_priority
 
-        # Cache-pressure admission, shadow only (T2 — issue #103). Records
-        # what the lever would have done to `deficit`; `priority` above is
-        # what actually reaches the AdmissionController, unchanged.
-        #
-        # The deficit is computed here even under fifo, where the live path
-        # has none. Otherwise a shadow run on the default discipline would
-        # report zeros and read as "the feature is dead" rather than "this
-        # discipline has no deficit to amplify".
-        #
-        # The tenant slot is already taken and nothing below releases it
-        # until admission, so an exception escaping from here would leak the
-        # slot. A measurement must never fail the request it measures.
-        if self._cache_pressure_shadow is not None:
-            try:
-                if deficit is None:
-                    record = await self.tenant_manager.get_tenant(tenant_id)
-                    deficit = (record.priority_score() if record else 1) * 100
-                self._cache_pressure_shadow.record(
-                    tenant_id=tenant_id,
-                    base_priority=deficit,
-                    pressure=self.cache_manager.kv_cache_pressure,
-                )
-            except Exception as exc:
-                self._cache_pressure_shadow.note_record_failure(exc)
+            # Cache-pressure admission, shadow only (T2 — issue #103). Records
+            # what the lever would have done to `deficit`; `priority` above is
+            # what actually reaches the AdmissionController, unchanged.
+            #
+            # The deficit is computed here even under fifo, where the live path
+            # has none. Otherwise a shadow run on the default discipline would
+            # report zeros and read as "the feature is dead" rather than "this
+            # discipline has no deficit to amplify".
+            #
+            # A measurement must never fail the request it measures.
+            if self._cache_pressure_shadow is not None:
+                try:
+                    if deficit is None:
+                        record = await self.tenant_manager.get_tenant(tenant_id)
+                        deficit = (record.priority_score() if record else 1) * 100
+                    self._cache_pressure_shadow.record(
+                        tenant_id=tenant_id,
+                        base_priority=deficit,
+                        pressure=self.cache_manager.kv_cache_pressure,
+                    )
+                except Exception as exc:
+                    self._cache_pressure_shadow.note_record_failure(exc)
 
-        # Admission control -- wait for engine capacity
-        admitted = await self.admission_controller.acquire(
-            priority=priority, timeout=30.0
-        )
-        if not admitted:
-            await self.tenant_manager.release_for_tenant(tenant_id)
-            raise AdmissionTimeoutError(
-                queue_depth=self.admission_controller.queue_depth,
-                in_flight=self.admission_controller.in_flight,
+            # Admission control -- wait for engine capacity
+            admitted = await self.admission_controller.acquire(
+                priority=priority, timeout=30.0
             )
+            if not admitted:
+                raise AdmissionTimeoutError(
+                    queue_depth=self.admission_controller.queue_depth,
+                    in_flight=self.admission_controller.in_flight,
+                )
+        except BaseException:
+            await self.tenant_manager.release_for_tenant(tenant_id)
+            raise
 
         # If we leave this scope without handing the slot to the streaming
         # wrapper below, release it ourselves. The wrapper sets `released=True`
@@ -765,8 +783,7 @@ class WorkloadRouter:
         Returns:
             The eventual response (awaited from the internal future).
         """
-        max_tokens = payload.get("max_tokens", 256)
-        bucket = classify_request_length(max_tokens)
+        bucket = classify_request_length(_bucket_max_tokens(payload))
 
         request = PendingRequest(
             request_id=f"{model_id}-{time.monotonic_ns()}",
