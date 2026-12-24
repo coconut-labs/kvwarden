@@ -306,3 +306,130 @@ async def test_poller_scrapes_the_loaded_adapters_metrics_url() -> None:
     assert router._cache_pressure_poller._endpoints() == [
         "http://localhost:8001/metrics"
     ]
+
+
+# ── The recorder can never fail a request (B1) ───────────────────────
+#
+# The recorder runs after the tenant slot is taken and before admission, so
+# an exception there used to return a 500 and leak the slot. After
+# `max_concurrent_requests` of those the tenant got 429s until a restart.
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("scheduling", "broken"),
+    [
+        ("fifo", "evaluate"),
+        ("drr", "evaluate"),
+        ("fifo", "metric"),
+        ("drr", "metric"),
+        # Under drr the live path does this lookup, not the recorder.
+        ("fifo", "tenant_lookup"),
+    ],
+)
+async def test_recorder_failure_neither_fails_the_request_nor_leaks_the_slot(
+    scheduling: str, broken: str
+) -> None:
+    router = _router(CachePressureAdmissionConfig(enabled=True))
+    router.config.tenant_defaults.scheduling = scheduling
+    shadow = router._cache_pressure_shadow
+    assert shadow is not None
+    boom = MagicMock(side_effect=RuntimeError("boom"))
+    if broken == "evaluate":
+        shadow.evaluate = boom
+    elif broken == "metric":
+        shadow._prom_delta = MagicMock(labels=boom)
+    else:
+        router.tenant_manager.get_tenant = AsyncMock(side_effect=RuntimeError("boom"))
+
+    for _ in range(4):
+        await _one_request(router)
+
+    record = router.tenant_manager._tenants["t"]
+    assert record.usage.active_requests == 0
+    assert router.admission_controller.in_flight == 0
+    assert shadow.record_failures == 4
+
+
+@pytest.mark.asyncio
+async def test_bad_weight_set_after_load_does_not_leak_slots() -> None:
+    """The original reproduction: a quoted weight that got past validation."""
+    block = CachePressureAdmissionConfig(enabled=True)
+    block.tenant_weights = {"t": "0.25"}  # type: ignore[dict-item]
+    router = _router(block)
+    router.cache_manager.record_kv_cache_pressure(0.9)
+
+    for _ in range(4):
+        await _one_request(router)
+
+    assert router.tenant_manager._tenants["t"].usage.active_requests == 0
+
+
+@pytest.mark.asyncio
+async def test_recorder_failures_are_logged_but_not_once_per_request(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    router = _router(CachePressureAdmissionConfig(enabled=True))
+    assert router._cache_pressure_shadow is not None
+    router._cache_pressure_shadow.evaluate = MagicMock(side_effect=RuntimeError("boom"))
+
+    with caplog.at_level("WARNING", logger="kvwarden.router.shadow"):
+        for _ in range(12):
+            await _one_request(router)
+
+    lines = [r for r in caplog.records if "shadow recording failed" in r.message]
+    assert len(lines) == 2  # the 1st and the 10th
+    assert lines[0].exc_info is not None
+
+
+@pytest.mark.parametrize(
+    "weights",
+    [
+        '{flooder: "0.25"}',
+        "{flooder: 0}",
+        "{flooder: -1.0}",
+        "{flooder: .nan}",
+        "{flooder: .inf}",
+        "{flooder: true}",
+        "{flooder: null}",
+        "{flooder: [0.25]}",
+        "{123: 0.25}",
+        "[flooder]",
+        "0.25",
+        "null",
+    ],
+)
+def test_bad_tenant_weights_are_refused_at_load(tmp_path: Path, weights: str) -> None:
+    path = _write(
+        tmp_path,
+        f"""
+        cache_pressure_admission:
+          enabled: true
+          tenant_weights: {weights}
+        """,
+    )
+    with pytest.raises(ValueError, match="tenant_weights"):
+        KVWardenConfig.from_yaml(path)
+
+
+def test_good_tenant_weights_load(tmp_path: Path) -> None:
+    cfg = KVWardenConfig.from_yaml(
+        _write(
+            tmp_path,
+            """
+            cache_pressure_admission:
+              tenant_weights: {flooder: 0.25, quiet: 1, "123": 2.0}
+            """,
+        )
+    )
+    assert cfg.cache_pressure_admission.tenant_weights == {
+        "flooder": 0.25,
+        "quiet": 1,
+        "123": 2.0,
+    }
+
+
+def test_the_sample_config_loads() -> None:
+    root = Path(__file__).resolve().parents[2]
+    cfg = KVWardenConfig.from_yaml(root / "configs" / "t2_cache_pressure_shadow.yaml")
+    assert cfg.cache_pressure_admission.enabled is True

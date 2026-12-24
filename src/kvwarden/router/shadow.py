@@ -50,6 +50,7 @@ class CachePressureShadow:
         self._config = config
         self._policy = TenantPolicy(tenant_weights=dict(config.tenant_weights))
         self._last_failures = 0
+        self.record_failures = 0
 
         self._prom_pressure: Gauge | None = None
         self._prom_scale: Histogram | None = None
@@ -122,7 +123,11 @@ class CachePressureShadow:
         return shadow - base_priority
 
     def record(self, tenant_id: str, base_priority: int, pressure: float | None) -> int:
-        """Evaluate the counterfactual and report it to Prometheus."""
+        """Evaluate the counterfactual and report it to Prometheus.
+
+        This can raise. The caller is on the request path and must catch,
+        then report through :meth:`note_record_failure`.
+        """
         delta = self.evaluate(tenant_id, base_priority, pressure)
         if self._prom_delta is not None:
             self._prom_delta.labels(tenant=tenant_id).observe(delta)
@@ -136,6 +141,20 @@ class CachePressureShadow:
                 )
             )
         return delta
+
+    def note_record_failure(self, exc: Exception) -> None:
+        """Count a failed recording, and log it without flooding.
+
+        A broken recorder fails on every request, so only the 1st, 10th,
+        100th and so on are logged.
+        """
+        self.record_failures += 1
+        if self.record_failures == 10 ** (len(str(self.record_failures)) - 1):
+            logger.warning(
+                "shadow recording failed %d time(s); requests are unaffected",
+                self.record_failures,
+                exc_info=exc,
+            )
 
     def observe_poll(self, pressure: float, consecutive_failures: int) -> None:
         """Report one scrape round.

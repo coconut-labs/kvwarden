@@ -517,15 +517,22 @@ class WorkloadRouter:
         # has none. Otherwise a shadow run on the default discipline would
         # report zeros and read as "the feature is dead" rather than "this
         # discipline has no deficit to amplify".
+        #
+        # The tenant slot is already taken and nothing below releases it
+        # until admission, so an exception escaping from here would leak the
+        # slot. A measurement must never fail the request it measures.
         if self._cache_pressure_shadow is not None:
-            if deficit is None:
-                record = await self.tenant_manager.get_tenant(tenant_id)
-                deficit = (record.priority_score() if record else 1) * 100
-            self._cache_pressure_shadow.record(
-                tenant_id=tenant_id,
-                base_priority=deficit,
-                pressure=self.cache_manager.kv_cache_pressure,
-            )
+            try:
+                if deficit is None:
+                    record = await self.tenant_manager.get_tenant(tenant_id)
+                    deficit = (record.priority_score() if record else 1) * 100
+                self._cache_pressure_shadow.record(
+                    tenant_id=tenant_id,
+                    base_priority=deficit,
+                    pressure=self.cache_manager.kv_cache_pressure,
+                )
+            except Exception as exc:
+                self._cache_pressure_shadow.note_record_failure(exc)
 
         # Admission control -- wait for engine capacity
         admitted = await self.admission_controller.acquire(

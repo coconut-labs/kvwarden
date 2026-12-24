@@ -6,6 +6,7 @@ models, ports, GPU budget, cache tiers, tenant defaults.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -107,6 +108,33 @@ class CachePressureAdmissionConfig:
     # Per-tenant admission *cost* weight. Lower = more expensive under
     # pressure: cost is 1/weight. Absent tenants weigh 1.0.
     tenant_weights: dict[str, float] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        """Refuse bad tenant weights at load rather than per request."""
+        weights = self.tenant_weights
+        if not isinstance(weights, dict):
+            raise ValueError(
+                "cache_pressure_admission.tenant_weights must map tenant ids "
+                f"to numbers, got {weights!r}"
+            )
+        for tenant, weight in weights.items():
+            # Tenant ids come from a header, so an unquoted numeric YAML key
+            # would never match one.
+            if not isinstance(tenant, str):
+                raise ValueError(
+                    "cache_pressure_admission.tenant_weights: tenant id "
+                    f"{tenant!r} must be a string, so quote it"
+                )
+            if (
+                isinstance(weight, bool)
+                or not isinstance(weight, (int, float))
+                or not math.isfinite(weight)
+                or weight <= 0
+            ):
+                raise ValueError(
+                    f"cache_pressure_admission.tenant_weights[{tenant!r}] must "
+                    f"be a finite number above 0, got {weight!r}"
+                )
 
 
 @dataclass
