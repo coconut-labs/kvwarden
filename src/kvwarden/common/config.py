@@ -82,6 +82,21 @@ class TenantDefaults:
     scheduling: str = "fifo"
 
 
+# Fastest allowed /metrics scrape. The engine refreshes the gauge about every
+# 250 ms, so polling faster only adds load to the engine.
+MIN_POLL_INTERVAL_MS: int = 100
+
+
+def _is_number(value: Any) -> bool:
+    """True for a finite int or float. Bools and huge ints are refused."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:  # an int too large for a float
+        return False
+
+
 @dataclass
 class CachePressureAdmissionConfig:
     """Cache-pressure-aware admission (T2 — issue #103).
@@ -110,7 +125,38 @@ class CachePressureAdmissionConfig:
     tenant_weights: dict[str, float] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        """Refuse bad tenant weights at load rather than per request."""
+        """Refuse bad settings at load rather than per request."""
+        block = "cache_pressure_admission"
+        if not isinstance(self.enabled, bool):
+            raise ValueError(
+                f"{block}.enabled must be true or false, got {self.enabled!r}"
+            )
+        for name in (
+            "poll_interval_ms",
+            "soft_threshold",
+            "hard_threshold",
+            "saturation_ceiling",
+        ):
+            if not _is_number(getattr(self, name)):
+                raise ValueError(
+                    f"{block}.{name} must be a finite number, "
+                    f"got {getattr(self, name)!r}"
+                )
+        if self.poll_interval_ms < MIN_POLL_INTERVAL_MS:
+            raise ValueError(
+                f"{block}.poll_interval_ms must be at least "
+                f"{MIN_POLL_INTERVAL_MS}, got {self.poll_interval_ms!r}"
+            )
+        if not 0.0 <= self.soft_threshold < self.hard_threshold <= 1.0:
+            raise ValueError(
+                f"{block} needs 0 <= soft_threshold < hard_threshold <= 1, "
+                f"got {self.soft_threshold!r} and {self.hard_threshold!r}"
+            )
+        if self.saturation_ceiling < 1.0:
+            raise ValueError(
+                f"{block}.saturation_ceiling must be at least 1, "
+                f"got {self.saturation_ceiling!r}"
+            )
         weights = self.tenant_weights
         if not isinstance(weights, dict):
             raise ValueError(
@@ -125,16 +171,7 @@ class CachePressureAdmissionConfig:
                     "cache_pressure_admission.tenant_weights: tenant id "
                     f"{tenant!r} must be a string, so quote it"
                 )
-            try:
-                ok = (
-                    not isinstance(weight, bool)
-                    and isinstance(weight, (int, float))
-                    and math.isfinite(weight)
-                    and weight > 0
-                )
-            except OverflowError:  # an int too large for a float
-                ok = False
-            if not ok:
+            if not (_is_number(weight) and weight > 0):
                 raise ValueError(
                     f"cache_pressure_admission.tenant_weights[{tenant!r}] must "
                     f"be a finite number above 0, got {weight!r}"

@@ -19,7 +19,11 @@
 #                                           the run cannot disconfirm
 #                                           anything (RFC §8 kill criterion).
 #   kvwarden_cache_pressure_scale         — what the curve did, isolated.
-#   kvwarden_shadow_priority_delta        — per tenant, what it would cost.
+#   kvwarden_shadow_priority_delta        — what it would cost, for each
+#                                           tenant in tenant_weights. The
+#                                           rest share the label "other".
+#   kvwarden_cache_pressure_poller_up     — 0 means the poll loop is gone
+#                                           and the readings mean nothing.
 #   kvwarden_cache_pressure_poll_failures_total
 #                                         — climbing on a healthy engine
 #                                           means the gauge was renamed.
@@ -44,12 +48,13 @@ tenant_defaults:
 
 cache_pressure_admission:
   enabled: true
-  poll_interval_ms: 250
+  poll_interval_ms: 250    # at least 100
   soft_threshold: 0.5      # below this the curve is identity
   hard_threshold: 0.9      # at and above this it saturates
   saturation_ceiling: 4.0  # maximum deficit amplification
   # Admission COST weight. Lower = more expensive under pressure, since
-  # cost is 1/weight. Tenants not listed weigh 1.0.
+  # cost is 1/weight. Tenants not listed weigh 1.0. Above 1.0 softens the
+  # amplification but never lowers a priority as pressure rises.
   tenant_weights:
     flooder: 0.25
 

@@ -76,6 +76,9 @@ def cache_load_scaling(
         hard_threshold: Pressure at and above which scaling saturates.
         ceiling: Maximum amplification factor.
 
+    Config load guarantees ``0 <= soft < hard <= 1`` and ``ceiling >= 1``.
+    The properties here hold for settings that satisfy that.
+
     Returns:
         A float >= 1.0, monotone non-decreasing in ``pressure``.
     """
@@ -89,12 +92,11 @@ def cache_load_scaling(
     if p >= hard_threshold:
         return ceiling
 
-    span = hard_threshold - soft_threshold
-    if span <= 0.0:
-        # Degenerate config (soft >= hard): the ramp has no width, so the
-        # curve is a step at the threshold.
-        return ceiling
-    return 1.0 + (ceiling - 1.0) * (p - soft_threshold) / span
+    ramp = 1.0 + (ceiling - 1.0) * (p - soft_threshold) / (
+        hard_threshold - soft_threshold
+    )
+    # Rounding just below the hard threshold can land a hair over the ceiling.
+    return min(ceiling, ramp)
 
 
 def compose_priority(
@@ -115,11 +117,20 @@ def compose_priority(
     "bucket breaks ties within tenant tier" (`router.py:458-476`).
 
     A tenant's ``tenant_weights`` entry is an admission *cost* weight, so
-    a low weight means an expensive tenant: cost is ``1 / weight``. The
-    cost is blended in proportionally to how far the scale has travelled
-    toward the ceiling, so it arrives smoothly rather than as a cliff at
-    the soft threshold — at ``scale == 1.0`` no weight applies at all, at
-    the ceiling the full ``1 / weight`` does.
+    a low weight means an expensive tenant: cost is ``1 / weight``. At
+    ``scale == 1.0`` no weight applies at all. Above that:
+
+    - Weight up to 1.0: the cost is blended in proportionally to how far
+      the scale has travelled toward the ceiling, so it arrives smoothly.
+      At the ceiling the result is ``base * scale / weight``.
+    - Weight above 1.0: the weight divides only the amplification, giving
+      ``base * (1 + (scale - 1) / weight)``. Dividing the whole product
+      would let a heavily weighted tenant's priority fall as the cache
+      fills, even below its base.
+
+    The two agree at weight 1.0. For every weight the result never falls as
+    pressure rises, is never below the base, and is never lower for a lower
+    weight.
 
     Args:
         tenant_id: Tenant the request belongs to.
@@ -152,6 +163,8 @@ def compose_priority(
         weight = 1.0
 
     cost = 1.0 / weight
+    if cost < 1.0:
+        return round(base_priority * (1.0 + (scale - 1.0) * cost))
     blended = 1.0 + (cost - 1.0) * (scale - 1.0) / (ceiling - 1.0)
     return round(base_priority * scale * blended)
 

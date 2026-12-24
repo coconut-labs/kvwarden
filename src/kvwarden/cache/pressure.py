@@ -11,9 +11,8 @@ instance, labelled only by ``engine`` and ``model_name``. What kvwarden adds
 is the *joint* signal: engine cache pressure composed with a tenant fairness
 ledger that lives outside the engine.
 
-Everything here is off the request hot path. The loop caches the latest
-reading in memory; admission reads that cached value and never blocks on
-HTTP. A scrape that fails records 0.0 — no pressure signal, so admission
+The scrape runs off the request path. The loop caches the latest reading in
+memory; the request path reads that cached value and never blocks on HTTP. A scrape that fails records 0.0 — no pressure signal, so admission
 degrades to v0.1 behavior rather than erroring.
 
 # T2 — issue #103, RFC at docs/rfcs/T2-cache-pressure-admission.md
@@ -23,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 from collections.abc import Awaitable, Callable
 
 import aiohttp
@@ -70,7 +70,7 @@ def parse_cache_pressure(
         metric_name: Gauge to look for.
 
     Returns:
-        The largest sample value, or ``None`` if the gauge is absent or the
+        The largest finite sample value, or ``None`` if there is none or the
         body does not parse. ``None`` is deliberately distinct from ``0.0``:
         a missing gauge means no signal, an empty cache means no pressure.
     """
@@ -85,7 +85,7 @@ def parse_cache_pressure(
         for family in families
         if family.name == metric_name
         for sample in family.samples
-        if sample.name == metric_name
+        if sample.name == metric_name and math.isfinite(sample.value)
     ]
     if not values:
         return None
@@ -105,7 +105,12 @@ class CachePressurePoller:
             maps a URL to a response body, or ``None`` for unreachable.
         on_reading: Called after each scrape round with the recorded
             pressure and the current consecutive-failure run length. Used
-            to drive observability; must not raise.
+            to drive observability. If it raises, the error is logged and
+            the loop goes on.
+
+    Raises:
+        ValueError: If ``interval_s`` is not a finite number above 0. Zero
+            would scrape the engine in a tight loop.
     """
 
     def __init__(
@@ -118,6 +123,8 @@ class CachePressurePoller:
         metric_name: str = KV_CACHE_PRESSURE_METRIC,
         on_reading: ReadingFn | None = None,
     ) -> None:
+        if not (math.isfinite(interval_s) and interval_s > 0):
+            raise ValueError(f"interval_s must be finite and > 0, got {interval_s}")
         self._cache_manager = cache_manager
         self._endpoints = endpoints
         self._interval_s = interval_s
@@ -126,6 +133,7 @@ class CachePressurePoller:
         self._on_reading = on_reading
         self._session: aiohttp.ClientSession | None = None
         self._consecutive_failures = 0
+        self._callback_failed = False
 
     @property
     def consecutive_failures(self) -> int:
@@ -147,15 +155,21 @@ class CachePressurePoller:
         Returns:
             The pressure value recorded, in [0.0, 1.0].
         """
-        urls = list(self._endpoints())
         readings: list[float] = []
+        failed = False
+        urls: list[str] = []
+        try:
+            urls = list(self._endpoints())
+        except Exception as exc:
+            logger.debug("cache-pressure: endpoint lookup failed: %s", exc)
+            failed = True
 
         for url in urls:
             reading = await self._read_endpoint(url)
             if reading is not None:
                 readings.append(reading)
 
-        if urls and not readings:
+        if failed or (urls and not readings):
             self._consecutive_failures += 1
             if self._consecutive_failures in (1, 10, 100):
                 logger.warning(
@@ -169,10 +183,19 @@ class CachePressurePoller:
             # cold start, not a failure to signal.
             self._consecutive_failures = 0
 
-        pressure = max(readings) if readings else 0.0
+        # Clamp here so the return value, the callback and the cache manager
+        # all report the same number.
+        pressure = min(1.0, max(0.0, max(readings, default=0.0)))
         self._cache_manager.record_kv_cache_pressure(pressure)
         if self._on_reading is not None:
-            self._on_reading(pressure, self._consecutive_failures)
+            try:
+                self._on_reading(pressure, self._consecutive_failures)
+            except Exception:
+                if not self._callback_failed:  # once, not four times a second
+                    logger.warning(
+                        "cache-pressure: reading callback failed", exc_info=True
+                    )
+                self._callback_failed = True
         return pressure
 
     async def run(self) -> None:

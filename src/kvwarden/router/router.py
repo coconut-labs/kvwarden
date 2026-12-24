@@ -289,6 +289,9 @@ class WorkloadRouter:
             self._cache_pressure_task = asyncio.create_task(
                 self._cache_pressure_poller.run(), name="cache-pressure-poller"
             )
+            if self._cache_pressure_shadow is not None:
+                self._cache_pressure_shadow.set_poller_up(True)
+            self._cache_pressure_task.add_done_callback(self._on_poller_done)
 
         # Pre-load configured models. Sequentially — concurrent
         # adapter.start() calls would compete for GPU memory.
@@ -315,6 +318,22 @@ class WorkloadRouter:
                 "WorkloadRouter started with %d models, %d queue workers",
                 len(self._models),
                 len(self._workers),
+            )
+
+    def _on_poller_done(self, task: asyncio.Task[None]) -> None:
+        """Make the end of the poll task visible, whatever ended it.
+
+        The loop handles its own errors, so ending without being cancelled
+        is a bug. The last reading is dropped, because a frozen value would
+        look like an engine stuck at that pressure.
+        """
+        if self._cache_pressure_shadow is not None:
+            self._cache_pressure_shadow.set_poller_up(False)
+        self.cache_manager.record_kv_cache_pressure(None)
+        if not task.cancelled():
+            logger.error(
+                "cache-pressure poller stopped; readings are off until restart",
+                exc_info=task.exception(),
             )
 
     async def stop(self) -> None:
@@ -1086,11 +1105,18 @@ class WorkloadRouter:
         Returns:
             Dictionary with models, queues, cache, and tenant data.
         """
+        cache = self.cache_manager.snapshot()
+        if self._cache_pressure_shadow is None:
+            # Off means /status looks exactly as it did before the feature.
+            # The cache manager always reports both keys, and only the router
+            # knows whether the feature is on.
+            cache.pop("kv_cache_pressure", None)
+            cache.pop("kv_cache_pressure_last_poll_ts", None)
         return {
             "loaded_models": self.model_stats(),
             "queue_depths": self.queue_depths(),
             "admission": self.admission_controller.stats,
-            "cache": self.cache_manager.snapshot(),
+            "cache": cache,
             "tenants": self.tenant_manager.snapshot(),
             "metrics": self.metrics.snapshot(),
         }

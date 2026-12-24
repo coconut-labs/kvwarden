@@ -277,3 +277,84 @@ def test_adapter_advertises_its_metrics_url() -> None:
 
     adapter = VLLMAdapter(model_id="meta-llama/Llama-3.1-8B-Instruct", port=8001)
     assert adapter.metrics_url == "http://localhost:8001/metrics"
+
+
+# ── The loop survives, and readings are clean ────────────────────────
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", ["1.7", "-0.4", "+Inf", "-Inf", "NaN"])
+async def test_reading_is_the_same_everywhere_and_in_range(value: str) -> None:
+    """The return value and the callback must match what was recorded."""
+    seen: list[float] = []
+    cm = CacheManager()
+    poller = CachePressurePoller(
+        cache_manager=cm,
+        endpoints=lambda: ["http://x/metrics"],
+        fetch=_fetcher({"http://x/metrics": f"{KV_CACHE_PRESSURE_METRIC} {value}\n"}),
+        on_reading=lambda pressure, _: seen.append(pressure),
+    )
+
+    returned = await poller.poll_once()
+
+    assert 0.0 <= returned <= 1.0
+    assert seen == [returned]
+    assert cm.kv_cache_pressure == returned
+    # Not a number is no signal. A finite value out of range is clamped.
+    assert poller.consecutive_failures == (0 if value in ("1.7", "-0.4") else 1)
+
+
+def test_a_broken_sample_does_not_hide_a_good_one() -> None:
+    text = (
+        f'{KV_CACHE_PRESSURE_METRIC}{{engine="0"}} NaN\n'
+        f'{KV_CACHE_PRESSURE_METRIC}{{engine="1"}} 0.6\n'
+    )
+    assert parse_cache_pressure(text) == pytest.approx(0.6)
+
+
+@pytest.mark.asyncio
+async def test_failing_endpoint_lookup_counts_as_a_failed_round() -> None:
+    def boom() -> list[str]:
+        raise RuntimeError("boom")
+
+    cm = CacheManager()
+    cm.record_kv_cache_pressure(0.9)
+    poller = CachePressurePoller(cache_manager=cm, endpoints=boom)
+
+    assert await poller.poll_once() == 0.0
+    assert await poller.poll_once() == 0.0
+    assert cm.kv_cache_pressure == 0.0
+    assert poller.consecutive_failures == 2
+
+
+@pytest.mark.asyncio
+async def test_failing_callback_does_not_stop_the_loop() -> None:
+    calls = 0
+
+    def boom(pressure: float, failures: int) -> None:
+        nonlocal calls
+        calls += 1
+        raise RuntimeError("boom")
+
+    poller = CachePressurePoller(
+        cache_manager=CacheManager(),
+        endpoints=lambda: ["http://x/metrics"],
+        fetch=_fetcher({"http://x/metrics": METRICS_TEXT}),
+        interval_s=0.001,
+        on_reading=boom,
+    )
+    task = asyncio.create_task(poller.run())
+    async with asyncio.timeout(5):
+        while calls < 3:
+            await asyncio.sleep(0.001)
+    assert not task.done()
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.parametrize("interval", [0, -1.0, float("nan"), float("inf")])
+def test_poller_refuses_an_interval_that_would_spin_or_hang(interval: float) -> None:
+    with pytest.raises(ValueError, match="interval_s"):
+        CachePressurePoller(
+            cache_manager=CacheManager(), endpoints=list, interval_s=interval
+        )

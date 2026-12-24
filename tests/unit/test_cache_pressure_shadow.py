@@ -283,7 +283,7 @@ async def test_shadow_records_under_fifo_scheduling_too() -> None:
 
 @pytest.mark.asyncio
 async def test_poller_task_runs_and_stops_with_the_router() -> None:
-    block = CachePressureAdmissionConfig(enabled=True, poll_interval_ms=10)
+    block = CachePressureAdmissionConfig(enabled=True, poll_interval_ms=100)
     router = _router(block)
     router.load_model = AsyncMock(side_effect=lambda cfg: router._models["m"])
 
@@ -434,3 +434,140 @@ def test_the_sample_config_loads() -> None:
     root = Path(__file__).resolve().parents[2]
     cfg = KVWardenConfig.from_yaml(root / "configs" / "t2_cache_pressure_shadow.yaml")
     assert cfg.cache_pressure_admission.enabled is True
+
+
+# ── /status with the flag off (B2) ───────────────────────────────────
+
+
+def test_flag_off_status_has_exactly_the_v01_cache_keys() -> None:
+    cache = _router(None).snapshot()["cache"]
+    assert list(cache) == [
+        "total_blocks",
+        "hit_rate",
+        "tiers",
+        "model_blocks",
+    ]
+
+
+def test_flag_on_status_shows_the_pressure_reading() -> None:
+    router = _router(CachePressureAdmissionConfig(enabled=True))
+    router.cache_manager.record_kv_cache_pressure(0.6, ts=1.0)
+    cache = router.snapshot()["cache"]
+    assert cache["kv_cache_pressure"] == pytest.approx(0.6)
+    assert cache["kv_cache_pressure_last_poll_ts"] == 1.0
+
+
+# ── Safety limits ────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("enabled", '"false"'),
+        ("enabled", "1"),
+        ("poll_interval_ms", "0"),
+        ("poll_interval_ms", "-250"),
+        ("poll_interval_ms", "99"),
+        ("poll_interval_ms", ".inf"),
+        ("poll_interval_ms", ".nan"),
+        ("poll_interval_ms", '"250"'),
+        ("poll_interval_ms", "true"),
+        ("soft_threshold", "-1.0"),
+        ("soft_threshold", "0.9"),  # equal to the hard threshold
+        ("soft_threshold", ".nan"),
+        ("hard_threshold", "0.4"),
+        ("hard_threshold", "1.1"),
+        ("saturation_ceiling", "0.5"),
+        ("saturation_ceiling", ".inf"),
+        ("saturation_ceiling", "null"),
+    ],
+)
+def test_unsafe_settings_are_refused_at_load(
+    tmp_path: Path, field: str, value: str
+) -> None:
+    path = _write(tmp_path, f"cache_pressure_admission: {{{field}: {value}}}\n")
+    with pytest.raises(ValueError, match="cache_pressure_admission"):
+        KVWardenConfig.from_yaml(path)
+
+
+def test_tenant_labels_are_bounded_by_the_config() -> None:
+    """X-Tenant-ID is whatever the client sends, so it must not create series."""
+    from prometheus_client import CollectorRegistry
+
+    registry = CollectorRegistry()
+    shadow = CachePressureShadow(
+        CachePressureAdmissionConfig(enabled=True, tenant_weights={"flooder": 0.25}),
+        registry=registry,
+    )
+    shadow.record("flooder", base_priority=10, pressure=0.9)
+    for i in range(200):
+        shadow.record(f"random-{i}", base_priority=10, pressure=0.9)
+
+    name = "kvwarden_shadow_priority_delta"
+    labels = {
+        sample.labels["tenant"]
+        for metric in registry.collect()
+        if metric.name == name
+        for sample in metric.samples
+    }
+    assert labels == {"flooder", "other"}
+    assert registry.get_sample_value(f"{name}_count", {"tenant": "other"}) == 200
+
+
+def test_delta_buckets_cover_a_busy_flooder() -> None:
+    """50 requests in flight at weight 0.25 adds about 750,000."""
+    from prometheus_client import CollectorRegistry
+
+    registry = CollectorRegistry()
+    shadow = CachePressureShadow(
+        CachePressureAdmissionConfig(enabled=True, tenant_weights={"f": 0.25}),
+        registry=registry,
+    )
+    assert shadow.record("f", base_priority=50_100, pressure=0.9) == 751_500
+    in_range = registry.get_sample_value(
+        "kvwarden_shadow_priority_delta_bucket", {"tenant": "f", "le": "1e+06"}
+    )
+    assert in_range == 1
+
+
+@pytest.mark.asyncio
+async def test_dead_poller_is_visible_and_drops_its_last_reading(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    router = _router(CachePressureAdmissionConfig(enabled=True))
+    router.load_model = AsyncMock(side_effect=lambda cfg: router._models["m"])
+    up = "kvwarden_cache_pressure_poller_up"
+
+    async def dies() -> None:
+        router.cache_manager.record_kv_cache_pressure(0.95)
+        assert router.metrics._registry.get_sample_value(up) == 1.0
+        raise RuntimeError("boom")
+
+    assert router._cache_pressure_poller is not None
+    router._cache_pressure_poller.run = dies  # type: ignore[method-assign]
+    with caplog.at_level("ERROR"):
+        await router.start()
+        async with asyncio.timeout(5):
+            while router.metrics._registry.get_sample_value(up) != 0.0:
+                await asyncio.sleep(0)
+    try:
+        assert any("poller stopped" in r.message for r in caplog.records)
+        # A frozen 0.95 would look like a saturated engine for ever.
+        assert router.cache_manager.kv_cache_pressure == 0.0
+    finally:
+        await router.stop()
+
+
+@pytest.mark.asyncio
+async def test_normal_stop_is_not_reported_as_a_dead_poller(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    router = _router(CachePressureAdmissionConfig(enabled=True))
+    router.load_model = AsyncMock(side_effect=lambda cfg: router._models["m"])
+    with caplog.at_level("ERROR"):
+        await router.start()
+        await router.stop()
+        await asyncio.sleep(0)
+    assert not caplog.records
+    up = router.metrics._registry.get_sample_value("kvwarden_cache_pressure_poller_up")
+    assert up == 0.0

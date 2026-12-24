@@ -7,7 +7,7 @@ what. All policy lives one layer above the engine boundary.
 ## Commands
 
 ```
-pytest tests/unit/ -q        # 347 pass, ~13s, no GPU
+pytest tests/unit/ -q        # 462 pass, no GPU
 ruff check src/ tests/
 ruff format --check src/ tests/
 ```
@@ -41,7 +41,7 @@ length-bucketed `AdmissionController.acquire(priority, timeout)`
 | Admission controller | `router/admission.py:58` |
 | Background tasks | `WorkloadRouter.start()/stop()` (`router.py:232`/`273`) — asyncio tasks in `self._workers`, cancelled in `stop()`. There is no Starlette-style lifespan. |
 | Prometheus registry | `common/metrics.py:36` `MetricsCollector._registry`. One registry: `AdmissionController` is handed `metrics._registry` at `router.py:195`, and `/metrics` serves `metrics.prometheus_output()` (`cli.py:303`). |
-| Config | `common/config.py` — plain dataclasses, `KVWardenConfig.from_yaml` is `raw.get()` with defaults. **No general validator exists**; only `cache_pressure_admission.tenant_weights` is checked. Unknown top-level keys are silently dropped; unknown keys inside `models:` raise `TypeError` via `ModelConfig(**m)`. |
+| Config | `common/config.py` — plain dataclasses, `KVWardenConfig.from_yaml` is `raw.get()` with defaults. **No general validator exists**; only the `cache_pressure_admission` block is checked. Unknown top-level keys are silently dropped; unknown keys inside `models:` raise `TypeError` via `ModelConfig(**m)`. |
 | Cache manager | `cache/manager.py`, instantiated at `cli.py:268`, passed to the router, exposes `snapshot()`. |
 | Cache-pressure curve | `router/admission.py` — `cache_load_scaling()` + `compose_priority()`. Pure, no I/O. |
 | Cache-pressure poller | `cache/pressure.py` — scrapes each adapter's `metrics_url`, records into `CacheManager`. |

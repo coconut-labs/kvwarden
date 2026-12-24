@@ -31,6 +31,10 @@ from kvwarden.router.admission import cache_load_scaling, compose_priority
 
 logger = logging.getLogger(__name__)
 
+# Label for every tenant without a configured weight. X-Tenant-ID is whatever
+# the client sends, so labelling by it would let clients create series.
+OTHER_TENANTS: str = "other"
+
 
 class CachePressureShadow:
     """Records the counterfactual priority of the cache-pressure lever.
@@ -56,6 +60,7 @@ class CachePressureShadow:
         self._prom_scale: Histogram | None = None
         self._prom_delta: Histogram | None = None
         self._prom_poll_failures: Counter | None = None
+        self._prom_poller_up: Gauge | None = None
 
         if registry is not None:
             self._prom_pressure = Gauge(
@@ -72,14 +77,20 @@ class CachePressureShadow:
             self._prom_delta = Histogram(
                 "kvwarden_shadow_priority_delta",
                 "Priority the cache-pressure lever would add to this tenant's "
-                "deficit. Shadow only — not applied to admission.",
+                "deficit. Shadow only — not applied to admission. Tenants "
+                "without a configured weight share the label 'other'.",
                 labelnames=["tenant"],
-                buckets=(0.0, 1.0, 10.0, 100.0, 1_000.0, 10_000.0, 100_000.0),
+                buckets=(0.0, *(10.0**i for i in range(9))),
                 registry=registry,
             )
             self._prom_poll_failures = Counter(
                 "kvwarden_cache_pressure_poll_failures_total",
                 "Scrape rounds that produced no reading from any engine",
+                registry=registry,
+            )
+            self._prom_poller_up = Gauge(
+                "kvwarden_cache_pressure_poller_up",
+                "1 while the poll loop is running, 0 when it is not",
                 registry=registry,
             )
 
@@ -130,7 +141,10 @@ class CachePressureShadow:
         """
         delta = self.evaluate(tenant_id, base_priority, pressure)
         if self._prom_delta is not None:
-            self._prom_delta.labels(tenant=tenant_id).observe(delta)
+            known = tenant_id in self._policy.tenant_weights
+            self._prom_delta.labels(
+                tenant=tenant_id if known else OTHER_TENANTS
+            ).observe(delta)
         if self._prom_scale is not None:
             self._prom_scale.observe(
                 cache_load_scaling(
@@ -155,6 +169,11 @@ class CachePressureShadow:
                 self.record_failures,
                 exc_info=exc,
             )
+
+    def set_poller_up(self, up: bool) -> None:
+        """Report whether the poll loop is running."""
+        if self._prom_poller_up is not None:
+            self._prom_poller_up.set(1 if up else 0)
 
     def observe_poll(self, pressure: float, consecutive_failures: int) -> None:
         """Report one scrape round.

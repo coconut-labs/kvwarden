@@ -16,6 +16,10 @@ assertions are the contract, not the import style.
 
 from __future__ import annotations
 
+import random
+
+import pytest
+
 from kvwarden.cache.manager import TenantPolicy
 
 
@@ -200,3 +204,72 @@ def test_non_positive_tenant_weight_falls_back_to_uniform() -> None:
         tenant_id="broken", base_priority=10, policy=policy, kv_cache_pressure=0.9
     )
     assert out == 40
+
+
+# ── Composition properties (C1) ──────────────────────────────────────
+
+_WEIGHTS = [0.01, 0.1, 0.25, 0.5, 0.99, 1.0, 1.01, 1.5, 2.0, 4.0, 10.0, 1000.0]
+
+
+@pytest.mark.parametrize("ceiling", [1.0, 1.5, 4.0, 10.0])
+@pytest.mark.parametrize("weight", _WEIGHTS)
+def test_composed_priority_never_falls_as_pressure_rises(
+    weight: float, ceiling: float
+) -> None:
+    from kvwarden.router.admission import compose_priority
+
+    policy = TenantPolicy(tenant_weights={"t": weight})
+    for base in (1, 11, 1100, 51_200_100):
+        out = [
+            compose_priority("t", base, policy, i / 1000.0, ceiling=ceiling)
+            for i in range(1001)
+        ]
+        assert out[0] == base
+        assert all(a <= b for a, b in zip(out, out[1:], strict=False))
+
+
+def test_composition_properties_hold_for_random_settings() -> None:
+    """Monotone in pressure, never below the base, and never cheaper for a
+    lower weight, over settings nobody picked by hand."""
+    from kvwarden.router.admission import compose_priority
+
+    rng = random.Random(20261224)
+    for _ in range(2000):
+        soft = rng.uniform(0.0, 0.98)
+        curve = {
+            "soft_threshold": soft,
+            "hard_threshold": rng.uniform(soft + 0.001, 1.0),
+            "ceiling": rng.uniform(1.0, 20.0),
+        }
+        base = rng.randint(0, 1_000_000)
+        low, high = sorted(10 ** rng.uniform(-3, 3) for _ in range(2))
+        policy = TenantPolicy(tenant_weights={"low": low, "high": high})
+        pressures = sorted(rng.uniform(0.0, 1.0) for _ in range(20))
+        by_tenant = {
+            tenant: [
+                compose_priority(tenant, base, policy, p, **curve) for p in pressures
+            ]
+            for tenant in ("low", "high")
+        }
+        for out in by_tenant.values():
+            assert out[0] >= base
+            assert all(a <= b for a, b in zip(out, out[1:], strict=False))
+        pairs = zip(by_tenant["low"], by_tenant["high"], strict=True)
+        assert all(a >= b for a, b in pairs)
+
+
+def test_weights_up_to_one_keep_the_approved_curve() -> None:
+    """The fix is for weights above 1.0 only."""
+    from kvwarden.router.admission import compose_priority
+
+    policy = TenantPolicy(tenant_weights={"t": 0.25})
+    out = [compose_priority("t", 1000, policy, p) for p in (0.5, 0.6, 0.7, 0.8, 0.9)]
+    assert out == [1000, 3062, 6250, 10562, 16000]
+
+
+def test_a_heavy_weight_softens_the_lever_without_reversing_it() -> None:
+    from kvwarden.router.admission import compose_priority
+
+    policy = TenantPolicy(tenant_weights={"vip": 10.0})
+    # scale 4 adds 3x the base for weight 1, a tenth of that for weight 10.
+    assert compose_priority("vip", 1000, policy, 0.9) == 1300
