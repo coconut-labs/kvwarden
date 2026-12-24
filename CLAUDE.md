@@ -7,7 +7,7 @@ what. All policy lives one layer above the engine boundary.
 ## Commands
 
 ```
-pytest tests/unit/ -q        # 462 pass, no GPU
+pytest tests/unit/ -q        # 478 pass, no GPU
 ruff check src/ tests/
 ruff format --check src/ tests/
 ```
@@ -25,22 +25,22 @@ CI (`.github/workflows/ci.yml`) runs unit + integration on py3.11/3.12/3.13,
 
 `POST /v1/completions` → `WorkloadRouter.handle_request` reads `X-Tenant-ID` →
 per-tenant token bucket (`TenantRecord.try_acquire`, `tenant/manager.py:73`)
-admits or 429s → admission priority is composed (`router/router.py:458-476`)
+admits or 429s → admission priority is composed (`WorkloadRouter.route_request`, `router/router.py`)
 from the tenant's DRR deficit and the request's length bucket → the
 length-bucketed `AdmissionController.acquire(priority, timeout)`
-(`router/admission.py:176`) → a per-bucket queue worker → the engine subprocess.
+(`router/admission.py`) → a per-bucket queue worker → the engine subprocess.
 
 ## Map
 
 | Thing | Where |
 |---|---|
 | HTTP app + serve entry | `cli.py:294` — **aiohttp**, `web.Application`. Not FastAPI. |
-| Token-bucket decision | `tenant/manager.py:73` `TenantRecord.try_acquire()`, reached via `TenantManager.try_acquire_for_tenant` (`manager.py:252`) from `router.py:449` |
+| Token-bucket decision | `tenant/manager.py:73` `TenantRecord.try_acquire()`, reached via `TenantManager.try_acquire_for_tenant` (`manager.py:252`) from `route_request` |
 | DRR priority score | `tenant/manager.py:114` `priority_score()` |
-| Priority composition | `router/router.py:458-476` |
-| Admission controller | `router/admission.py:58` |
-| Background tasks | `WorkloadRouter.start()/stop()` (`router.py:232`/`273`) — asyncio tasks in `self._workers`, cancelled in `stop()`. There is no Starlette-style lifespan. |
-| Prometheus registry | `common/metrics.py:36` `MetricsCollector._registry`. One registry: `AdmissionController` is handed `metrics._registry` at `router.py:195`, and `/metrics` serves `metrics.prometheus_output()` (`cli.py:303`). |
+| Priority composition | `WorkloadRouter.route_request`, `router/router.py` |
+| Admission controller | `AdmissionController`, `router/admission.py` |
+| Background tasks | `WorkloadRouter.start()/stop()` (`router/router.py`) — asyncio tasks in `self._workers`, cancelled in `stop()`. There is no Starlette-style lifespan. |
+| Prometheus registry | `common/metrics.py:36` `MetricsCollector._registry`. One registry: `AdmissionController` is handed `metrics._registry` in `WorkloadRouter.__init__`, and `/metrics` serves `metrics.prometheus_output()` (`cli.py:303`). |
 | Config | `common/config.py` — plain dataclasses, `KVWardenConfig.from_yaml` is `raw.get()` with defaults. **No general validator exists**; only the `cache_pressure_admission` block is checked. Unknown top-level keys are silently dropped; unknown keys inside `models:` raise `TypeError` via `ModelConfig(**m)`. |
 | Cache manager | `cache/manager.py`, instantiated at `cli.py:268`, passed to the router, exposes `snapshot()`. |
 | Cache-pressure curve | `router/admission.py` — `cache_load_scaling()` + `compose_priority()`. Pure, no I/O. |
@@ -78,7 +78,7 @@ without detail.
 
 **Shipped — v0.1.6, PyPI, 2026-08-08.** v0.1.x is tenant-aware *admission*:
 per-tenant token bucket at the budget gate (`tenant/manager.py:73`), DRR
-priority composition (`router/router.py:458-476`), length-bucketed
+priority composition (`WorkloadRouter.route_request`, `router/router.py`), length-bucketed
 concurrency gate (`router/admission.py`). Measured on A100 + Llama-3.1-8B +
 vLLM 0.19.1: quiet-tenant p99 TTFT 53.9 ms solo, 1,585 ms behind a flooder
 under FIFO, 61.5 ms post-warmup with the token bucket (1.14× solo).

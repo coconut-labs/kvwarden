@@ -114,7 +114,7 @@ def compose_priority(
     ``base_priority`` is the **deficit component only** — the caller adds
     the length-bucket tie-breaker after this returns. Passing a
     bucket-inclusive value would amplify the tie-breaker too and break
-    "bucket breaks ties within tenant tier" (`router.py:458-476`).
+    "bucket breaks ties within tenant tier" (`WorkloadRouter.route_request`).
 
     A tenant's ``tenant_weights`` entry is an admission *cost* weight, so
     a low weight means an expensive tenant: cost is ``1 / weight``. At
@@ -149,7 +149,9 @@ def compose_priority(
         hard_threshold=hard_threshold,
         ceiling=ceiling,
     )
-    if scale <= 1.0:
+    if scale <= 1.0 or base_priority <= 0:
+        # A negative tenant priority can make the base negative, and scaling
+        # that up would lower it.
         return base_priority
 
     weight = 1.0

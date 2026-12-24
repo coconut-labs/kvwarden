@@ -21,6 +21,7 @@ import random
 import pytest
 
 from kvwarden.cache.manager import TenantPolicy
+from kvwarden.common.config import CachePressureAdmissionConfig
 
 
 def test_zero_pressure_no_policy_passes_priority_through() -> None:
@@ -273,3 +274,21 @@ def test_a_heavy_weight_softens_the_lever_without_reversing_it() -> None:
     policy = TenantPolicy(tenant_weights={"vip": 10.0})
     # scale 4 adds 3x the base for weight 1, a tenth of that for weight 10.
     assert compose_priority("vip", 1000, policy, 0.9) == 1300
+
+
+def test_a_base_at_or_below_zero_is_left_alone() -> None:
+    """A negative tenant priority can make one. Scaling it would lower it."""
+    from kvwarden.router.admission import compose_priority
+
+    for base in (0, -1000):
+        assert compose_priority("t", base, None, 0.95) == base
+
+
+@pytest.mark.parametrize("weight", [1e-6, 1e6])
+def test_the_most_extreme_allowed_settings_compose(weight: float) -> None:
+    from kvwarden.router.admission import compose_priority
+
+    CachePressureAdmissionConfig(tenant_weights={"t": weight}, saturation_ceiling=1000)
+    policy = TenantPolicy(tenant_weights={"t": weight})
+    for base in (0, 1, 51_200_100):
+        assert compose_priority("t", base, policy, 1.0, ceiling=1000) >= base

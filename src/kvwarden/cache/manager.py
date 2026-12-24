@@ -504,16 +504,16 @@ class CacheManager:
 
         Args:
             pressure: Gauge value in [0.0, 1.0], clamped defensively. ``None``
-                means the poller has no signal and is recorded as 0.0, which
-                returns admission to its v0.1 behavior.
+                means polling has stopped. The reading goes back to 0.0,
+                which is v0.1 behavior, and the time of the last poll stays.
             ts: Unix epoch seconds for the reading. Defaults to now.
                 Observational — surfaced through /status, not used to gate
                 anything in v0.2.
         """
         if pressure is None:
             self._kv_cache_pressure = 0.0
-        else:
-            self._kv_cache_pressure = min(1.0, max(0.0, float(pressure)))
+            return
+        self._kv_cache_pressure = min(1.0, max(0.0, float(pressure)))
         self._kv_cache_pressure_last_poll_ts = time.time() if ts is None else ts
 
     @property

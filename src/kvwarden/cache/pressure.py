@@ -45,9 +45,10 @@ KV_CACHE_PRESSURE_METRIC: str = "vllm:kv_cache_usage_perc"
 # faster poll buys nothing but load.
 DEFAULT_POLL_INTERVAL_S: float = 0.25
 
-# Per-scrape HTTP timeout. Must stay well under the poll interval so a hung
-# engine cannot stack overlapping scrapes.
-_SCRAPE_TIMEOUT_S: float = 0.2
+# Per-scrape HTTP timeout. Rounds run one after another, so a slow engine
+# lowers the cadence and never stacks scrapes. Long enough that a saturated
+# engine, the one worth measuring, is not mistaken for one with no pressure.
+_SCRAPE_TIMEOUT_S: float = 1.0
 
 FetchFn = Callable[[str], Awaitable[str | None]]
 EndpointsFn = Callable[[], list[str]]
@@ -74,8 +75,11 @@ def parse_cache_pressure(
         body does not parse. ``None`` is deliberately distinct from ``0.0``:
         a missing gauge means no signal, an empty cache means no pressure.
     """
+    # The parser is slow Python and runs on the loop that serves requests, so
+    # it only gets the lines about this gauge.
+    lines = [line for line in text.splitlines() if metric_name in line]
     try:
-        families = list(text_string_to_metric_families(text))
+        families = list(text_string_to_metric_families("\n".join(lines) + "\n"))
     except Exception as exc:  # malformed / truncated / not Prometheus at all
         logger.debug("cache-pressure: unparseable /metrics body: %s", exc)
         return None

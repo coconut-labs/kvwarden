@@ -285,7 +285,9 @@ class WorkloadRouter:
                 )
                 self._workers.append(task)
 
-        if self._cache_pressure_poller is not None:
+        if self._cache_pressure_poller is not None and (
+            self._cache_pressure_task is None or self._cache_pressure_task.done()
+        ):
             self._cache_pressure_task = asyncio.create_task(
                 self._cache_pressure_poller.run(), name="cache-pressure-poller"
             )

@@ -171,9 +171,15 @@ class CachePressureShadow:
             )
 
     def set_poller_up(self, up: bool) -> None:
-        """Report whether the poll loop is running."""
+        """Report whether the poll loop is running.
+
+        When it is not, the pressure gauge goes to 0, because a frozen value
+        would look like an engine stuck at that pressure.
+        """
         if self._prom_poller_up is not None:
             self._prom_poller_up.set(1 if up else 0)
+        if not up and self._prom_pressure is not None:
+            self._prom_pressure.set(0.0)
 
     def observe_poll(self, pressure: float, consecutive_failures: int) -> None:
         """Report one scrape round.

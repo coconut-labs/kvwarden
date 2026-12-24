@@ -21,6 +21,8 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestServer
 
 from kvwarden.common.config import (
     CachePressureAdmissionConfig,
@@ -480,6 +482,10 @@ def test_flag_on_status_shows_the_pressure_reading() -> None:
         ("saturation_ceiling", "0.5"),
         ("saturation_ceiling", ".inf"),
         ("saturation_ceiling", "null"),
+        ("saturation_ceiling", "1001"),
+        ("poll_interval_ms", "60001"),
+        ("tenant_weights", "{a: 1.0e-7}"),
+        ("tenant_weights", "{a: 1.0e+7}"),
     ],
 )
 def test_unsafe_settings_are_refused_at_load(
@@ -540,6 +546,7 @@ async def test_dead_poller_is_visible_and_drops_its_last_reading(
 
     async def dies() -> None:
         router.cache_manager.record_kv_cache_pressure(0.95)
+        router._cache_pressure_shadow.observe_poll(0.95, 0)
         assert router.metrics._registry.get_sample_value(up) == 1.0
         raise RuntimeError("boom")
 
@@ -554,6 +561,8 @@ async def test_dead_poller_is_visible_and_drops_its_last_reading(
         assert any("poller stopped" in r.message for r in caplog.records)
         # A frozen 0.95 would look like a saturated engine for ever.
         assert router.cache_manager.kv_cache_pressure == 0.0
+        gauge = "kvwarden_kv_cache_pressure"
+        assert router.metrics._registry.get_sample_value(gauge) == 0.0
     finally:
         await router.stop()
 
@@ -571,3 +580,76 @@ async def test_normal_stop_is_not_reported_as_a_dead_poller(
     assert not caplog.records
     up = router.metrics._registry.get_sample_value("kvwarden_cache_pressure_poller_up")
     assert up == 0.0
+
+
+def test_a_block_that_is_not_a_mapping_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="cache_pressure_admission"):
+        KVWardenConfig.from_yaml(_write(tmp_path, "cache_pressure_admission: true\n"))
+
+
+@pytest.mark.asyncio
+async def test_starting_twice_keeps_one_poller() -> None:
+    router = _router(CachePressureAdmissionConfig(enabled=True))
+    router.load_model = AsyncMock(side_effect=lambda cfg: router._models["m"])
+    await router.start()
+    first = router._cache_pressure_task
+    await router.start()
+    assert router._cache_pressure_task is first
+    await router.stop()
+    assert first is not None and first.done()
+
+
+@pytest.mark.asyncio
+async def test_poller_end_to_end_against_a_real_metrics_server() -> None:
+    """HTTP scrape, cadence, gauge, failure counter and session clean-up."""
+    hits = 0
+    status = 200
+
+    async def metrics(request: web.Request) -> web.Response:
+        nonlocal hits
+        hits += 1
+        return web.Response(text="vllm:kv_cache_usage_perc 0.8\n", status=status)
+
+    app = web.Application()
+    app.router.add_get("/metrics", metrics)
+    async with TestServer(app) as server:
+        router = _router(CachePressureAdmissionConfig(enabled=True))
+        assert router._cache_pressure_poller is not None
+        assert router._cache_pressure_poller._interval_s == 0.25
+        router._cache_pressure_poller._interval_s = 0.1
+        router._models["m"].adapter.metrics_url = str(server.make_url("/metrics"))
+        router.load_model = AsyncMock(side_effect=lambda cfg: router._models["m"])
+        value = router.metrics._registry.get_sample_value
+
+        await router.start()
+        async with asyncio.timeout(10):
+            while value("kvwarden_kv_cache_pressure") != pytest.approx(0.8):
+                await asyncio.sleep(0.01)
+            assert router.cache_manager.kv_cache_pressure == pytest.approx(0.8)
+
+            before = hits
+            await asyncio.sleep(0.5)
+            # About 5 rounds. Slower is fine on a busy machine, faster is not.
+            assert 1 <= hits - before <= 7
+
+            status = 503
+            while not value("kvwarden_cache_pressure_poll_failures_total"):
+                await asyncio.sleep(0.01)
+            assert router.cache_manager.kv_cache_pressure == 0.0
+            assert value("kvwarden_kv_cache_pressure") == 0.0
+
+        session = router._cache_pressure_poller._session
+        assert session is not None
+        await router.stop()
+        assert session.closed
+
+
+def test_scale_histogram_uses_the_configured_curve() -> None:
+    from prometheus_client import CollectorRegistry
+
+    registry = CollectorRegistry()
+    block = CachePressureAdmissionConfig(
+        enabled=True, soft_threshold=0.1, hard_threshold=0.2, saturation_ceiling=2.0
+    )
+    CachePressureShadow(block, registry=registry).record("t", 10, 0.3)
+    assert registry.get_sample_value("kvwarden_cache_pressure_scale_sum") == 2.0

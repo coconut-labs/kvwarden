@@ -85,6 +85,11 @@ class TenantDefaults:
 # Fastest allowed /metrics scrape. The engine refreshes the gauge about every
 # 250 ms, so polling faster only adds load to the engine.
 MIN_POLL_INTERVAL_MS: int = 100
+MAX_POLL_INTERVAL_MS: int = 60_000
+# Far outside any useful setting. They keep the priority arithmetic finite.
+MIN_TENANT_WEIGHT: float = 1e-6
+MAX_TENANT_WEIGHT: float = 1e6
+MAX_SATURATION_CEILING: float = 1000.0
 
 
 def _is_number(value: Any) -> bool:
@@ -142,20 +147,20 @@ class CachePressureAdmissionConfig:
                     f"{block}.{name} must be a finite number, "
                     f"got {getattr(self, name)!r}"
                 )
-        if self.poll_interval_ms < MIN_POLL_INTERVAL_MS:
+        if not MIN_POLL_INTERVAL_MS <= self.poll_interval_ms <= MAX_POLL_INTERVAL_MS:
             raise ValueError(
-                f"{block}.poll_interval_ms must be at least "
-                f"{MIN_POLL_INTERVAL_MS}, got {self.poll_interval_ms!r}"
+                f"{block}.poll_interval_ms must be from {MIN_POLL_INTERVAL_MS} "
+                f"to {MAX_POLL_INTERVAL_MS}, got {self.poll_interval_ms!r}"
             )
         if not 0.0 <= self.soft_threshold < self.hard_threshold <= 1.0:
             raise ValueError(
                 f"{block} needs 0 <= soft_threshold < hard_threshold <= 1, "
                 f"got {self.soft_threshold!r} and {self.hard_threshold!r}"
             )
-        if self.saturation_ceiling < 1.0:
+        if not 1.0 <= self.saturation_ceiling <= MAX_SATURATION_CEILING:
             raise ValueError(
-                f"{block}.saturation_ceiling must be at least 1, "
-                f"got {self.saturation_ceiling!r}"
+                f"{block}.saturation_ceiling must be from 1 to "
+                f"{MAX_SATURATION_CEILING:g}, got {self.saturation_ceiling!r}"
             )
         weights = self.tenant_weights
         if not isinstance(weights, dict):
@@ -171,10 +176,13 @@ class CachePressureAdmissionConfig:
                     "cache_pressure_admission.tenant_weights: tenant id "
                     f"{tenant!r} must be a string, so quote it"
                 )
-            if not (_is_number(weight) and weight > 0):
+            if not (
+                _is_number(weight) and MIN_TENANT_WEIGHT <= weight <= MAX_TENANT_WEIGHT
+            ):
                 raise ValueError(
                     f"cache_pressure_admission.tenant_weights[{tenant!r}] must "
-                    f"be a finite number above 0, got {weight!r}"
+                    f"be a number from {MIN_TENANT_WEIGHT:g} to "
+                    f"{MAX_TENANT_WEIGHT:g}, got {weight!r}"
                 )
 
 
@@ -229,6 +237,10 @@ class KVWardenConfig:
         # has no validator, so a block that isn't read here parses as a
         # silent no-op and looks like the feature is broken.
         pressure_raw = raw.get("cache_pressure_admission", {})
+        if pressure_raw and not isinstance(pressure_raw, dict):
+            raise ValueError(
+                f"cache_pressure_admission must be a block, got {pressure_raw!r}"
+            )
         cache_pressure_admission = (
             CachePressureAdmissionConfig(**pressure_raw)
             if pressure_raw

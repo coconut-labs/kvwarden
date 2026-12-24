@@ -4,8 +4,8 @@ T2 Slice 1, second commit. The poller scrapes the engine's Prometheus
 endpoint for `vllm:kv_cache_usage_perc` and records it into CacheManager,
 where `snapshot()` surfaces it for the admission-side composition.
 
-Nothing starts the poller yet — the config block that turns it on lands
-with the shadow-mode commit. These tests drive it directly.
+These tests drive the poller directly. The router starts it when the config
+block is on, which test_cache_pressure_shadow.py covers.
 
 # T2 — issue #103, RFC at docs/rfcs/T2-cache-pressure-admission.md
 """
@@ -358,3 +358,31 @@ def test_poller_refuses_an_interval_that_would_spin_or_hang(interval: float) -> 
         CachePressurePoller(
             cache_manager=CacheManager(), endpoints=list, interval_s=interval
         )
+
+
+def test_only_the_gauge_lines_are_parsed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The parser is slow Python on the loop that serves requests, so the
+    hundreds of other lines in an engine's /metrics must not reach it."""
+    import kvwarden.cache.pressure as pressure_module
+
+    seen: list[str] = []
+    real = pressure_module.text_string_to_metric_families
+
+    def spy(text: str):
+        seen.append(text)
+        return real(text)
+
+    monkeypatch.setattr(pressure_module, "text_string_to_metric_families", spy)
+    noise = "".join(f'vllm:other_{i}{{a="b"}} {i}\n' for i in range(500))
+    assert parse_cache_pressure(noise + METRICS_TEXT + noise) == pytest.approx(0.7345)
+    assert len(seen) == 1
+    assert len(seen[0].splitlines()) <= 3
+
+
+def test_recording_none_is_not_a_poll() -> None:
+    cm = CacheManager()
+    cm.record_kv_cache_pressure(0.8, ts=5.0)
+    cm.record_kv_cache_pressure(None)
+    snap = cm.snapshot()
+    assert snap["kv_cache_pressure"] == 0.0
+    assert snap["kv_cache_pressure_last_poll_ts"] == 5.0

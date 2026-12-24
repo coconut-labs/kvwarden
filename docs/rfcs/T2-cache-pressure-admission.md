@@ -71,6 +71,8 @@ Engine adapter responsibility: at startup, advertise the engine's Prometheus end
 
 Multi-instance behavior is decided here for clarity: when kvwarden routes across multiple engine instances of the same model, the snapshot's `kv_cache_pressure` is the **max across instances** that hold the candidate model. Composition against per-tenant deficit therefore reflects worst-case engine pressure for the route, not an average that could mask one saturated engine. Cross-model pressure is reported per `model_name` as today's `model_blocks` already is. Engine restart drops the cached value; soft degrade applies for one poll cycle until the post-restart endpoint responds.
 
+> **Amended 2026-12-24.** Slice 1 (shadow mode) takes one maximum across every loaded model and does not report pressure per `model_name`. That is enough to record with one model loaded. Enforcement needs the per-model reading first. The startup smoke-check in §Risks is not built either: a missing gauge shows up as a climbing `kvwarden_cache_pressure_poll_failures_total`.
+
 ### Admission integration
 
 `AdmissionController.acquire(priority: int, timeout: float)` stays an `int` priority. The composition happens upstream — at the router, where today's DRR ordering at `router.py:463-467` builds the priority integer. The W4 change extends that composition.
