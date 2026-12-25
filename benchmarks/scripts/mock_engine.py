@@ -42,6 +42,7 @@ class MockEngineState:
         delay_first_content_s: float = 0.0,
         first_chunk_whitespace: int = 0,
         chat_completions_shape: bool = False,
+        kv_capacity_tokens: int = 0,
     ):
         self.model = model
         self.hang_after = hang_after
@@ -50,6 +51,8 @@ class MockEngineState:
         self.delay_first_content_s = delay_first_content_s
         self.first_chunk_whitespace = first_chunk_whitespace
         self.chat_completions_shape = chat_completions_shape
+        self.kv_capacity_tokens = kv_capacity_tokens
+        self.kv_tokens = 0
         self.request_count = 0
         self.stalled_count = 0
 
@@ -75,7 +78,29 @@ async def handle_health(request: web.Request) -> web.Response:
     return web.json_response({"status": "ok"})
 
 
+async def handle_metrics(request: web.Request) -> web.Response:
+    """The one vLLM gauge the Gate 3 probe reads, in vLLM's own format."""
+    state: MockEngineState = request.app["state"]
+    usage = min(1.0, state.kv_tokens / state.kv_capacity_tokens)
+    return web.Response(
+        text="# TYPE vllm:kv_cache_usage_perc gauge\n"
+        f'vllm:kv_cache_usage_perc{{engine="0",model_name="{state.model}"}} {usage}\n'
+    )
+
+
 async def handle_completions(request: web.Request) -> web.StreamResponse:
+    """Hold cache tokens for as long as the request runs."""
+    state: MockEngineState = request.app["state"]
+    body = await request.json()
+    held = len(str(body.get("prompt", "")).split()) + int(body.get("max_tokens", 32))
+    state.kv_tokens += held
+    try:
+        return await _complete(request)
+    finally:
+        state.kv_tokens -= held
+
+
+async def _complete(request: web.Request) -> web.StreamResponse:
     state: MockEngineState = request.app["state"]
     state.request_count += 1
     rid = state.request_count
@@ -204,6 +229,8 @@ def make_app(state: MockEngineState) -> web.Application:
     app["state"] = state
     app.router.add_get("/v1/models", handle_models)
     app.router.add_get("/health", handle_health)
+    if state.kv_capacity_tokens > 0:
+        app.router.add_get("/metrics", handle_metrics)
     app.router.add_post("/v1/completions", handle_completions)
     app.router.add_post("/v1/chat/completions", handle_completions)  # share handler
     return app
@@ -249,6 +276,12 @@ def main() -> None:
         default=os.environ.get("MOCK_CHAT_SHAPE", "0") not in ("", "0"),
         help="Emit chat.completion.chunk shape (delta.content) instead of text_completion.chunk (text). Tests harness chat-template path.",
     )
+    p.add_argument(
+        "--kv-capacity-tokens",
+        type=int,
+        default=0,
+        help="Serve /metrics with a cache gauge for a cache of this size (0=no /metrics)",
+    )
     p.add_argument("--log-level", default="INFO")
     args = p.parse_args()
 
@@ -265,6 +298,7 @@ def main() -> None:
         delay_first_content_s=args.delay_first_content_s,
         first_chunk_whitespace=args.first_chunk_whitespace,
         chat_completions_shape=args.chat_completions_shape,
+        kv_capacity_tokens=args.kv_capacity_tokens,
     )
     logger.info(
         "mock engine starting: port=%d model=%s hang_after=%d ok_latency=%.2fs stall=%.0fs delay_first_content=%.2fs first_chunk_ws=%d chat_shape=%s",
