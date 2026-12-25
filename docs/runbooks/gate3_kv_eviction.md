@@ -72,10 +72,10 @@ Stage 2 (M6, Arm 3 vs Arm 1, same threshold table). Arm 3 must track Arm 2 withi
 
 **Two changes to the plan, made on 2026-12-24, before any GPU data exists.** The 1.5x, 1.2x and 0.7 thresholds are unchanged.
 
-1. **Arm 2 now really cuts the flooder's load by 4x.** The bias slows the flooder's arrivals from 32 to 8 requests per second. The token bucket already lets only 10 per second through (`rate_limit_rpm: 600`), and "more than 300 in 30 s" is that same 10 per second. So with the first settings (4x, 300, 30 s) the engine gets about 9 requests per second instead of 10, and the arms are almost the same. The probe would have reported "no effect" whatever the truth is. The new settings are 12.8x, 60, 30 s: 32 / 12.8 = 2.5 per second, a quarter of 10. `test_arm2_cuts_what_the_engine_sees_by_four` shows both.
-2. **The two rescales are fixed in advance.** `rescale1`: memory 0.35 and 1,024 extra tokens per prompt, not shared. `rescale2`: memory 0.30 and 2,048. The base prompts are one short question each, so expect the base smoke to miss.
+1. **Arm 2 now really cuts the flooder's load by 4x.** The bias slows the flooder's arrivals from 32 to 8 requests per second. The token bucket already lets only 10 per second through (`rate_limit_rpm: 600`), and "more than 300 in 30 s" is that same 10 per second. So with the first settings (4x, 300, 30 s) the engine gets about 9 requests per second instead of 10, and the arms are almost the same. The probe would almost certainly have reported "no effect", whatever the truth is. The new settings are 12.8x, 60, 30 s: 32 / 12.8 = 2.5 per second, a quarter of 10. `test_arm2_cuts_what_the_engine_sees_by_four` shows both.
+2. **The two rescales are fixed in advance.** Both add about 390 tokens per prompt that are not shared, and answers of up to 256 tokens instead of 128. `rescale1` uses memory 0.35 and `rescale2` uses 0.30. The base prompts are one short question each, so expect the base smoke to miss. By estimate, not measurement, the cache holds about 90k tokens at 0.35 and 58k at 0.30. Much longer prompts were rejected: by the same kind of estimate the GPU would run out of compute first, and both arms would fail for a reason that has nothing to do with the cache.
 
-What a result means: Arm 2 is a ceiling. It sends the engine a quarter of the flooder's requests, which any real policy would do only under pressure. A result under 1.2x is a strong null. A result over 1.5x says that there is room, not that kvwarden's cache-pressure admission works. That needs Arm 3.
+What a result means: Arm 2 is a ceiling. It sends the engine a quarter of the flooder's requests all the time, which a real policy would do only under pressure. A result under 1.2x says that even this does not help here. A result over 1.5x says that there is room, not that kvwarden's cache-pressure admission works. That needs Arm 3. Either way it holds for this workload, this GPU and one run of three seeds.
 
 Rehearse without a GPU (about 90 seconds, needs `pip install -e ".[dev]"`):
 
@@ -95,11 +95,15 @@ The real run costs money. Before every start:
 
 ```bash
 pip install modal==1.7.1
-modal run scripts/gate3_modal.py::fetch_weights        # CPU only, a few cents
+modal run scripts/gate3_modal.py::prepare              # CPU only
 modal run --detach scripts/gate3_modal.py::probe --run-id gate3_YYYYMMDD
 ```
 
-It runs one 60 s smoke per regime until the gauge p99 passes 0.5, then one Arm 1 cell that must pass 0.7, then the other five cells. About 70 minutes if nothing rescales. The estimate comes from cell lengths, not from a real run.
+`prepare` downloads the model, checks that vLLM can find it offline, and runs the rehearsal in the same image. The GPU step refuses to start until `prepare` has passed for that commit.
+
+Start `probe` once. `max_containers=1` holds only inside one `modal run`, so a second start in another terminal would rent a second GPU.
+
+The GPU step runs one 60 s smoke per regime until the gauge p99 passes 0.5, then one Arm 1 cell that must pass 0.7, then the other five cells. About 70 minutes if nothing rescales. The estimate comes from cell lengths, not from a real run.
 
 How it ends:
 
@@ -107,10 +111,11 @@ How it ends:
 |---|---|---|
 | `complete` | six cells saved | read `result` in `summary.json` |
 | `regime_not_reached` | the cache never filled in three regimes | stop. This is not a null result about the idea |
+| `overloaded` | over 1% of the quiet requests in a full cell failed | stop. The server had too much load for a verdict. This is not a null result either |
 | `out_of_time` | stopped before a cell that could pass the time limit | check the spend, then the same command with `--window 2` |
 | `failed` | a cell gave no usable data | read `server.log` and the engine log in the cell folder. Do not start again before the cause is known |
 
-A `result` of `invalid` means that the run cannot carry a verdict, for example because quiet tenants got errors.
+A `result` of `invalid` means that the run cannot carry a verdict, for example because the arms got the same load.
 
 After every run:
 

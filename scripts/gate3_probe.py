@@ -13,6 +13,10 @@ Stages (docs/runbooks/gate3_kv_eviction.md, "Run it on Modal"):
 2. The first full Arm 1 cell. The gauge must pass CELL_GAUGE_P99.
 3. The other five cells.
 
+After every full cell it also checks that the quiet tenants were served. If the
+server is overloaded the run stops with "overloaded", because more cells of the
+same kind cannot give a verdict.
+
 A miss in 1 or 2 moves to the next regime. After the last regime the plan stops
 with "regime_not_reached". That says nothing about the idea, only that this
 workload never filled the cache.
@@ -44,7 +48,12 @@ import yaml
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from gate3_summarize import gauge_stats, summarize_run  # noqa: E402
+from gate3_summarize import (  # noqa: E402
+    MAX_QUIET_FAILED,
+    gauge_stats,
+    summarize_cell,
+    summarize_run,
+)
 
 BENCH = REPO / "benchmarks" / "scripts" / "benchmark_n_tenant_single_model.py"
 MOCK_ENGINE = REPO / "benchmarks" / "scripts" / "mock_engine.py"
@@ -61,7 +70,6 @@ MIN_GAUGE_COVERAGE = 0.8
 FLOODER_RPS = 32.0
 QUIET_RPS = 1.0
 NUM_QUIET = 7
-MAX_TOKENS = 128
 PREFIX_OVERLAP = 0.7
 SHARED_PREFIX_TOKENS = 1024
 REQUEST_TIMEOUT_S = 60.0
@@ -84,18 +92,27 @@ CELL_OVERHEAD_S = 600  # engine start, drain and shutdown, on the high side
 
 @dataclass(frozen=True)
 class Regime:
-    """One load level. `extra_prompt_tokens` is per request and not shared."""
+    """One load level.
+
+    `prompt_length` is the harness's nominal length of the part of a prompt
+    that is not shared. It writes 0.75 words per unit, so 512 is about 390
+    tokens. 0 means the harness's short built-in questions.
+    """
 
     name: str
     gpu_memory_utilization: float
-    extra_prompt_tokens: int  # 0 = the harness's short built-in prompts
+    prompt_length: int
+    max_tokens: int
 
 
-# The runbook's regime first, then its two allowed rescales.
+# The runbook's regime first, then its two allowed rescales. The rescales fill
+# the cache with requests that stay longer and with a smaller cache. Much longer
+# prompts would fill it too, but then the GPU runs out of compute first, and
+# both arms fail for a reason that has nothing to do with the cache.
 REGIMES = (
-    Regime("base", 0.40, 0),
-    Regime("rescale1", 0.35, 1024),
-    Regime("rescale2", 0.30, 2048),
+    Regime("base", 0.40, 0, 128),
+    Regime("rescale1", 0.35, 512, 256),
+    Regime("rescale2", 0.30, 512, 256),
 )
 
 # Arms take turns, so slow drift on the machine does not land on one arm.
@@ -124,6 +141,10 @@ class Settings:
 
 class CellFailedError(RuntimeError):
     """A cell that produced no usable data."""
+
+
+class OverloadedError(RuntimeError):
+    """The server could not serve the quiet tenants, so more cells are no use."""
 
 
 # --------------------------------------------------------------------- state
@@ -173,6 +194,15 @@ def load_state(s: Settings) -> dict[str, Any]:
 # ---------------------------------------------------------------------- plan
 
 
+def check_served(s: Settings, name: str) -> None:
+    cell = summarize_cell(s.out / name, s.warmup_s)
+    failed = cell["quiet_timeouts"] + cell["quiet_refused"]
+    if failed > MAX_QUIET_FAILED * cell["quiet_requests"]:
+        raise OverloadedError(
+            f"{name}: {failed} of {cell['quiet_requests']} quiet requests failed"
+        )
+
+
 def run_plan(
     s: Settings,
     run_cell: Callable[..., dict[str, Any]] | None = None,
@@ -198,7 +228,7 @@ def run_plan(
         print(f"[gate3] {status} {detail}".rstrip(), flush=True)
         return state
 
-    if state["status"] in ("complete", "regime_not_reached"):
+    if state["status"] in ("complete", "regime_not_reached", "overloaded"):
         print(f"[gate3] already finished: {state['status']}", flush=True)
         return state
 
@@ -219,6 +249,8 @@ def run_plan(
         result = cell_fn(s, s.out / name, arm, seed, regime, dur)
         state["done"][name] = result
         save()
+        if not name.startswith("smoke_"):
+            check_served(s, name)
         return result
 
     try:
@@ -247,6 +279,8 @@ def run_plan(
             name = f"{regime.name}_{arm}_seed{seed}"
             if do(name, arm, seed, regime, s.duration_s) is None:
                 return finish("out_of_time")
+    except OverloadedError as exc:
+        return finish("overloaded", str(exc))
     except CellFailedError as exc:
         # Stop here. Trying again blindly is how a GPU budget disappears.
         return finish("failed", str(exc))
@@ -274,13 +308,14 @@ def bench_command(
     cmd = [sys.executable, str(BENCH)]
     cmd += ["--url", f"http://127.0.0.1:{ROUTER_PORT}", "--model", model]
     cmd += ["--flooder-rps", str(FLOODER_RPS), "--quiet-rps", str(QUIET_RPS)]
-    cmd += ["--num-quiet", str(NUM_QUIET), "--max-tokens", str(MAX_TOKENS)]
+    cmd += ["--num-quiet", str(NUM_QUIET)]
+    cmd += ["--max-tokens", str(regime.max_tokens)]
     cmd += ["--duration-s", str(duration_s), "--seed", str(seed)]
     cmd += ["--timeout-s", str(REQUEST_TIMEOUT_S), "--output-dir", str(out)]
     cmd += ["--prefix-overlap", str(PREFIX_OVERLAP)]
     cmd += ["--shared-prefix-tokens", str(SHARED_PREFIX_TOKENS)]
-    if regime.extra_prompt_tokens:
-        cmd += ["--prompt-length-dist", f"{regime.extra_prompt_tokens}:1.0"]
+    if regime.prompt_length:
+        cmd += ["--prompt-length-dist", f"{regime.prompt_length}:1.0"]
     if arm == "arm2":
         cmd += ["--bias-flooder-cost", str(BIAS_MULTIPLIER)]
         cmd += ["--bias-after-N-reqs", str(BIAS_AFTER_N_REQS)]
@@ -394,12 +429,17 @@ def _wait_engine_port(server: subprocess.Popen, log: Path) -> int:
     raise CellFailedError(f"no engine was started: {log.read_text()[-2000:]}")
 
 
+# What the router logs when an engine does not come up. It then still opens its
+# port, and every request would start another engine.
+ENGINE_FAILED = "Pre-load FAILED"
+
+
 def _wait_ready(server: subprocess.Popen, model: str, log: Path) -> None:
     end = time.time() + ENGINE_START_S + 30
     while time.time() < end:
         if server.poll() is not None:
             raise CellFailedError(f"kvwarden serve exited: {log.read_text()[-2000:]}")
-        if "Failed to pre-load model" in log.read_text():
+        if ENGINE_FAILED in log.read_text():
             raise CellFailedError(f"engine did not load: {log.read_text()[-2000:]}")
         try:
             body = {"model": model, "prompt": "Say hello.", "max_tokens": 4}
@@ -415,6 +455,20 @@ def _wait_ready(server: subprocess.Popen, model: str, log: Path) -> None:
         except (OSError, ValueError, KeyError):
             time.sleep(2)
     raise CellFailedError("the server did not answer in time")
+
+
+def gauge_window(s: Settings, started: float, duration_s: float) -> dict[str, float]:
+    """The part of a cell whose gauge counts. A smoke is too short for a warmup."""
+    skip = s.warmup_s if duration_s > s.smoke_s else 0.0
+    return {"start": started + skip, "end": started + duration_s}
+
+
+def check_gauge(name: str, gauge: dict[str, float]) -> None:
+    if gauge["coverage"] < MIN_GAUGE_COVERAGE:
+        raise CellFailedError(
+            f"{name}: the cache gauge was readable in only "
+            f"{gauge['coverage']:.0%} of samples"
+        )
 
 
 def execute_cell(
@@ -490,9 +544,7 @@ def execute_cell(
         for proc in reversed(procs):
             _stop_group(proc)
 
-    # The smoke is too short to drop a warmup from.
-    skip = s.warmup_s if duration_s > s.smoke_s else 0.0
-    gauge = gauge_stats(out / "gauge_trace.csv", started + skip, started + duration_s)
+    gauge = gauge_stats(out / "gauge_trace.csv", **gauge_window(s, started, duration_s))
     meta = {
         "arm": arm,
         "seed": seed,
@@ -506,11 +558,7 @@ def execute_cell(
         "bench_command": bench,
     }
     _write_json(out / "cell.json", meta)
-    if gauge["coverage"] < MIN_GAUGE_COVERAGE:
-        raise CellFailedError(
-            f"{out.name}: the cache gauge was readable in only "
-            f"{gauge['coverage']:.0%} of samples"
-        )
+    check_gauge(out.name, gauge)
     return {"arm": arm, "seed": seed, "gauge": gauge}
 
 

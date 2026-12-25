@@ -20,7 +20,7 @@ from typing import Any
 SEEDS = (0, 1, 2)
 GREEN, YELLOW = 1.5, 1.2  # locked in the runbook before any run
 GAUGE_P99 = 0.7
-MAX_QUIET_REFUSED = 0.01
+MAX_QUIET_FAILED = 0.01  # timeouts and errors together
 MAX_ADMITTED_SHARE = 0.5
 
 
@@ -62,8 +62,9 @@ def _rows(path: Path, after: float) -> list[dict[str, str]]:
 def summarize_cell(cell: Path, warmup_s: float) -> dict[str, Any]:
     """Post-warmup numbers for one cell.
 
-    A quiet request that timed out waited at least that long, so it counts with
-    its full wait. Dropping it would make the worse arm look better.
+    A quiet request that timed out before its first token counts with its full
+    wait. Dropping it would make the worse arm look better. HTTP 504 is the
+    router giving up on a silent engine, so that is a timeout too.
     """
     meta = json.loads((cell / "cell.json").read_text())
     after = meta["bench_started_at"] + warmup_s
@@ -73,13 +74,14 @@ def summarize_cell(cell: Path, warmup_s: float) -> dict[str, Any]:
         waits = []
         for r in _rows(path, after):
             total += 1
-            if not r["error"]:
-                waits.append(float(r["ttft_ms"]))
-            elif r["error"] == "timeout":
+            if r["error"] == "timeout" or r["error"].startswith("HTTP 504"):
                 timeouts += 1
-                waits.append(float(r["total_latency_ms"]))
-            else:
+                waits.append(float(r["ttft_ms"]) or float(r["total_latency_ms"]))
+            elif r["error"] or int(r["tokens_out"]) == 0:
+                # An engine error can reach the client as an empty 200.
                 refused += 1
+            else:
+                waits.append(float(r["ttft_ms"]))
         if waits:
             p99s.append(percentile(waits, 0.99))
             p50s.append(percentile(waits, 0.50))
@@ -117,10 +119,20 @@ def verdict(cells: list[dict[str, Any]]) -> dict[str, Any]:
         return {"verdict": "incomplete", "why": "not all six cells finished"}
     if any(c["quiet_tenants"] != 7 or not c["quiet_p99_median_ms"] for c in cells):
         return {"verdict": "invalid", "why": "a quiet tenant has no data"}
-    if any(c["quiet_refused"] > MAX_QUIET_REFUSED * c["quiet_requests"] for c in cells):
-        return {"verdict": "invalid", "why": "over 1% of quiet requests got an error"}
-    if max(c["gauge"]["p99"] for c in cells) < GAUGE_P99:
-        return {"verdict": "regime_not_reached", "why": "gauge p99 under 0.7"}
+    if any(
+        c["quiet_timeouts"] + c["quiet_refused"]
+        > MAX_QUIET_FAILED * c["quiet_requests"]
+        for c in cells
+    ):
+        return {"verdict": "invalid", "why": "over 1% of quiet requests failed"}
+    # Arm 1 only. Less pressure in Arm 2 is what the treatment does.
+    if statistics.median(c["gauge"]["p99"] for c in by_arm["arm1"].values()) < (
+        GAUGE_P99
+    ):
+        return {
+            "verdict": "regime_not_reached",
+            "why": "median gauge p99 of the Arm 1 cells is under 0.7",
+        }
 
     def median(arm: str, key: str) -> float:
         return statistics.median(c[key] for c in by_arm[arm].values())
@@ -168,8 +180,8 @@ def summarize_run(root: Path) -> dict[str, Any]:
         # Only the regime the run ended in. Others would be a different test.
         if name.startswith(f"{regime['name']}_"):
             cells.append(summarize_cell(root / name, warmup))
-    if state["status"] == "regime_not_reached":
-        result = {"verdict": "regime_not_reached", "why": state["detail"]}
+    if state["status"] in ("regime_not_reached", "overloaded"):
+        result = {"verdict": state["status"], "why": state["detail"]}
     else:
         result = verdict(cells)
     return {

@@ -35,6 +35,7 @@ def write_cell(
     quiet_ms: float = 100.0,
     admitted: int = 10,
     quiet_error: str = "",
+    quiet_failed: int = 0,
     started: float = 1000.0,
     duration_s: float = 300.0,
 ) -> dict:
@@ -51,7 +52,7 @@ def write_cell(
         "mock": True,
     }
     (out / "cell.json").write_text(json.dumps(meta))
-    fields = ["submit_time", "ttft_ms", "total_latency_ms", "error"]
+    fields = ["submit_time", "ttft_ms", "total_latency_ms", "tokens_out", "error"]
 
     def rows(path: Path, items: list[tuple]) -> None:
         with open(path, "w", newline="") as fh:
@@ -61,14 +62,17 @@ def write_cell(
 
     for i in range(7):
         # One slow request inside the warmup. It must not count.
-        items = [(started + 1, 9999.0, 9999.0, "")]
+        items = [(started + 1, 9999.0, 9999.0, 5, "")]
         items += [
-            (started + 61 + k, 0.0 if quiet_error else quiet_ms, 60000.0, quiet_error)
-            for k in range(20)
+            (started + 61 + k, 0.0, 60000.0, 0, quiet_error)
+            if k < quiet_failed
+            # Tenants differ, so a wrong way to combine them shows.
+            else (started + 61 + k, quiet_ms * (1 + (i - 3) / 10), 60000.0, 5, "")
+            for k in range(200)
         ]
         rows(out / f"tenant_quiet_{i}.csv", items)
-    flood = [(started + 100, 50.0, 60.0, "")] * admitted
-    flood += [(started + 100, 0.0, 1.0, "HTTP 429: slow down")] * 20
+    flood = [(started + 100, 50.0, 60.0, 5, "")] * admitted
+    flood += [(started + 100, 0.0, 1.0, 0, "HTTP 429: slow down")] * 20
     rows(out / "tenant_flooder.csv", flood)
     return {"arm": arm, "seed": seed, "gauge": gauge}
 
@@ -189,6 +193,24 @@ def test_a_failed_cell_stops_the_run_and_nothing_is_retried(tmp_path):
     assert cells.ran == ["smoke_base", "base_arm1_seed0"]
 
 
+def test_an_overloaded_cell_ends_the_run_before_the_next_one_is_paid(tmp_path):
+    cells = FakeCells()
+
+    def slow(s, out, arm, seed, regime, duration_s):
+        cells.ran.append(out.name)
+        return write_cell(
+            out, arm, seed, 0.99, quiet_error="HTTP 503: open", quiet_failed=3
+        )
+
+    assert run(tmp_path, cells)["status"] == "complete"
+    cells.ran.clear()
+    state = g3.run_plan(g3.Settings(out=tmp_path / "slow"), run_cell=slow)
+    assert state["status"] == "overloaded"
+    assert cells.ran == ["smoke_base", "base_arm1_seed0"]
+    saved = json.loads((tmp_path / "slow" / "summary.json").read_text())
+    assert saved["result"]["verdict"] == "overloaded"
+
+
 def test_cells_from_two_setups_never_mix(tmp_path):
     run(tmp_path, FakeCells(), git_sha="one")
     with pytest.raises(SystemExit, match="different setup"):
@@ -288,6 +310,56 @@ def test_gauge_stats_use_the_window_and_count_gaps(tmp_path):
     assert summ.gauge_stats(path, 200, 300)["coverage"] == 0.0
 
 
+def test_gauge_window_leaves_out_the_warmup_but_not_in_a_smoke(tmp_path):
+    s = g3.Settings(out=tmp_path)
+    assert g3.gauge_window(s, 1000.0, 300.0) == {"start": 1060.0, "end": 1300.0}
+    assert g3.gauge_window(s, 1000.0, 60.0) == {"start": 1000.0, "end": 1060.0}
+
+
+def test_a_gauge_with_gaps_fails_the_cell():
+    g3.check_gauge("x", {"coverage": 0.8})
+    with pytest.raises(g3.CellFailedError, match="79%"):
+        g3.check_gauge("x", {"coverage": 0.79})
+
+
+# ----------------------------------------------------------------- processes
+
+
+def test_an_engine_that_does_not_load_ends_the_wait_at_once(tmp_path):
+    """The marker must be what the router logs, or a GPU idles for minutes."""
+    router = (REPO / "src" / "kvwarden" / "router" / "router.py").read_text()
+    assert f'logger.error("{g3.ENGINE_FAILED} for' in router
+    log = tmp_path / "server.log"
+    log.write_text("Pre-load FAILED for m: engine exited")
+    server = subprocess.Popen(["sleep", "30"], start_new_session=True)
+    try:
+        with pytest.raises(g3.CellFailedError, match="did not load"):
+            g3._wait_ready(server, "m", log)
+    finally:
+        g3._stop_group(server)
+
+
+def test_stopping_a_server_also_stops_what_it_started():
+    code = (
+        "import subprocess, time;"
+        "p = subprocess.Popen(['sleep', '60']);"
+        "print(p.pid, flush=True); time.sleep(60)"
+    )
+    server = subprocess.Popen(
+        [sys.executable, "-c", code],
+        stdout=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    child = int(server.stdout.readline())
+    g3._stop_group(server)
+    server.stdout.close()
+    assert server.poll() is not None
+    stat = Path(f"/proc/{child}/stat")
+    if Path("/proc").exists() and stat.exists():
+        assert stat.read_text().rsplit(")", 1)[1].split()[0] == "Z"
+
+
 def test_engine_port_is_read_from_the_server_log():
     vllm = "Starting vLLM server: python -m vllm --model m --port 8003 --dtype x"
     assert g3._ENGINE_PORT.search(vllm)[2] == "8003"
@@ -318,75 +390,123 @@ def test_verdict_uses_the_locked_thresholds(tmp_path, arm2_ms, name):
 
 
 def test_the_warmup_is_left_out(tmp_path):
-    assert six(tmp_path)[0]["quiet_p99_max_ms"] == 100.0
+    cell = six(tmp_path)[0]
+    assert (cell["quiet_p99_median_ms"], cell["quiet_p99_max_ms"]) == (100.0, 130.0)
 
 
-def test_a_timeout_counts_as_its_full_wait(tmp_path):
-    cells = six(tmp_path, {"quiet_error": "timeout"})
-    assert cells[3]["quiet_p99_median_ms"] == 60000.0
-    assert summ.verdict(cells)["verdict"] == "red"
+@pytest.mark.parametrize("error", ["timeout", "HTTP 504: idle"])
+def test_a_timeout_counts_as_its_full_wait(tmp_path, error):
+    cell = six(tmp_path, {"quiet_error": error, "quiet_failed": 3})[3]
+    assert cell["quiet_p99_median_ms"] == 60000.0
+    assert (cell["quiet_timeouts"], cell["quiet_refused"]) == (21, 0)
+
+
+def test_an_empty_answer_is_an_error_and_not_a_fast_one(tmp_path):
+    cell = six(tmp_path, {"quiet_error": "", "quiet_failed": 3})[3]
+    assert cell["quiet_refused"] == 21
 
 
 def test_no_verdict_from_a_run_that_cannot_carry_one(tmp_path):
     ok = six(tmp_path / "a")
+    assert summ.verdict(ok)["verdict"] == "red"
     assert summ.verdict(ok[:-1])["verdict"] == "incomplete"
     alike = six(tmp_path / "b", {"admitted": 36, "quiet_ms": 10})
     assert summ.verdict(alike)["verdict"] == "invalid"
-    refused = six(tmp_path / "c", {"quiet_error": "HTTP 500: x"})
-    assert summ.verdict(refused)["verdict"] == "invalid"
-    calm = six(tmp_path / "d", gauge_p99=0.69)
-    assert summ.verdict(calm)["verdict"] == "regime_not_reached"
+    for i, error in enumerate(("HTTP 500: x", "timeout", "")):
+        failed = six(tmp_path / f"c{i}", {"quiet_error": error, "quiet_failed": 3})
+        assert summ.verdict(failed)["verdict"] == "invalid"
+
+
+def test_arm1_must_be_under_pressure_in_most_seeds_and_arm2_need_not_be(tmp_path):
+    cells = six(tmp_path, {"gauge_p99": 0.2, "quiet_ms": 50})
+    assert summ.verdict(cells)["verdict"] == "green"
+    cells[1]["gauge"]["p99"] = cells[2]["gauge"]["p99"] = 0.69
+    assert summ.verdict(cells)["verdict"] == "regime_not_reached"
 
 
 # --------------------------------------------------------------- spend limits
 
 
-def modal_functions() -> dict[str, dict[str, object]]:
+MODAL_SCRIPT = (REPO / "scripts" / "gate3_modal.py").read_text()
+
+
+def modal_functions() -> dict[str, dict[str, str]]:
     """Keyword arguments of each @app.function, read without the modal package."""
-    tree = ast.parse((REPO / "scripts" / "gate3_modal.py").read_text())
-    names = {}
-    for node in tree.body:
-        if isinstance(node, ast.Assign) and node.targets[0].id == "TIMEOUT_S":
-            names["TIMEOUT_S"] = eval(  # noqa: S307
-                compile(ast.Expression(node.value), "", "eval")
-            )
     out = {}
-    for node in tree.body:
+    for node in ast.parse(MODAL_SCRIPT).body:
         if isinstance(node, ast.FunctionDef) and node.decorator_list:
             (call,) = node.decorator_list
             assert ast.unparse(call.func) == "app.function"
-            out[node.name] = {
-                k.arg: names.get(ast.unparse(k.value), ast.unparse(k.value))
-                for k in call.keywords
-            }
+            out[node.name] = {k.arg: ast.unparse(k.value) for k in call.keywords}
     return out
 
 
 def test_modal_functions_stay_inside_the_spend_limits():
     functions = modal_functions()
-    assert set(functions) == {"fetch_weights", "probe"}
+    assert set(functions) == {"prepare", "probe"}
     for kw in functions.values():
         assert kw["max_containers"] == "1"
         assert kw["retries"] == "0"
         assert not {"min_containers", "buffer_containers", "schedule"} & set(kw)
     assert functions["probe"]["gpu"] == "'A100-80GB'"
-    assert functions["probe"]["timeout"] <= 5 * 3600
+    assert functions["probe"]["timeout"] == "TIMEOUT_S"
+    assert "\nTIMEOUT_S = 3 * 60 * 60\n" in MODAL_SCRIPT
+    # Cells stop before Modal does, or the last one is paid for and lost.
+    assert "\nBUDGET_S = TIMEOUT_S - 600\n" in MODAL_SCRIPT
     # The token goes to the CPU step only.
-    assert "secrets" in functions["fetch_weights"]
+    assert "secrets" in functions["prepare"]
     assert "secrets" not in functions["probe"]
-    assert "gpu" not in functions["fetch_weights"]
+    assert "gpu" not in functions["prepare"]
+
+
+def test_modal_probe_saves_to_the_volume():
+    assert "RESULTS: results" in modal_functions()["probe"]["volumes"]
+    (probe,) = (
+        n
+        for n in ast.parse(MODAL_SCRIPT).body
+        if isinstance(n, ast.FunctionDef) and n.name == "probe"
+    )
+    (call,) = (
+        n
+        for n in ast.walk(probe)
+        if isinstance(n, ast.Call) and ast.unparse(n.func) == "run_plan"
+    )
+    assert {k.arg: ast.unparse(k.value) for k in call.keywords} == {
+        "on_save": "results.commit"
+    }
+    assert "budget_s=BUDGET_S" in ast.unparse(call)
+
+
+def test_the_image_has_what_the_bench_imports():
+    """The bench needs pandas, which kvwarden itself does not install."""
+    pins = (REPO / "requirements-gate3.txt").read_text().splitlines()
+    names = {p.split("==")[0] for p in pins if p and not p.startswith("#")}
+    assert {"vllm", "pandas", "numpy", "aiohttp", "huggingface-hub"} <= names
+    assert all("==" in p for p in pins if p and not p.startswith("#"))
+    assert "requirements-gate3.txt" in MODAL_SCRIPT
 
 
 def test_modal_script_loads_with_the_real_client(tmp_path):
     pytest.importorskip("modal")
-    code = (
-        "import sys, unittest.mock as m; sys.path.insert(0, 'scripts');"
-        "import subprocess; real = subprocess.run;"
-        "subprocess.run = lambda c, **k: real("
-        "['true'] if 'status' in c else c, **k);"
-        "import gate3_modal as g; print(sorted(g.app.registered_functions))"
-    )
-    done = subprocess.run(
-        [sys.executable, "-c", code], cwd=REPO, capture_output=True, text=True
-    )
-    assert "['fetch_weights', 'probe']" in done.stdout, done.stderr
+    # A clean clone, because the script refuses to ship uncommitted changes.
+    clone = tmp_path / "clone"
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com"]
+    subprocess.run([*git, "init", "-q", str(clone)], check=True)
+    (clone / "scripts").mkdir()
+    (clone / "requirements-gate3.txt").write_text("vllm==0.19.1\n")
+    script = clone / "scripts" / "gate3_modal.py"
+    script.write_text(MODAL_SCRIPT)
+    load = [sys.executable, "-B", "-c"]
+    load += [
+        "import sys; sys.path.insert(0, 'scripts'); import gate3_modal as g;"
+        "print(sorted(g.app.registered_functions))"
+    ]
+
+    def run_it() -> subprocess.CompletedProcess:
+        return subprocess.run(load, cwd=clone, capture_output=True, text=True)
+
+    assert "working tree has changes" in run_it().stderr
+    subprocess.run([*git, "add", "-A"], cwd=clone, check=True)
+    subprocess.run([*git, "commit", "-qm", "x"], cwd=clone, check=True)
+    done = run_it()
+    assert "['prepare', 'probe']" in done.stdout, done.stderr
