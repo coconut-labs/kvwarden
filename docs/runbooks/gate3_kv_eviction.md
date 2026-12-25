@@ -19,7 +19,7 @@ Gate 2-FAIRNESS proved DRR + token-bucket admission keeps quiet-tenant p99 TTFT 
 Under capacity pressure regimes (vLLM `kv_cache_usage_perc` p99 ≥ ~0.7), cache-pressure-aware admission scales flooder-tenant priority cost up, reducing the queue depth into which quiet-tenant requests land. This compresses quiet-tenant p99 TTFT vs the DRR-only baseline.
 
 1. **Arm 1 (DRR-only baseline):** quiet p99 TTFT degraded by flooder-induced engine queueing at high cache load. Admission processes the flooder at full DRR cadence; the engine absorbs the pressure and quiet TTFT inflates.
-2. **Arm 2 (simulated saturation bias, M4 oracle):** flooder admission cost multiplied 4× during sustained pressure (>300 reqs in any 30s window). Bench-side bias bypasses the need for a /metrics poller. Measures the achievable upper bound.
+2. **Arm 2 (simulated saturation bias, M4 oracle):** flooder admission cost multiplied 4× during sustained pressure (>300 reqs in any 30s window). *Settings changed on 2026-12-24, see "Run it on Modal".* Bench-side bias bypasses the need for a /metrics poller. Measures the achievable upper bound.
 3. **Arm 3 (real /metrics polling + cache-pressure admission, M6):** kvwarden polls `vllm:kv_cache_usage_perc`, scales flooder cost between soft (~0.7) and hard (~0.9) thresholds, saturates at 4× at hard. The implementation under test.
 
 **Pass / disconfirm rubric.**
@@ -65,6 +65,67 @@ Stage 2 (M6, Arm 3 vs Arm 1, same threshold table). Arm 3 must track Arm 2 withi
 4. **Local dress rehearsal.** Run the smoke command in "Reproduce locally" — confirm YAML loads, kvwarden CLI accepts the config, mock-engine smoke produces summary.json. Don't provision if it fails.
 
 5. **HF_TOKEN, RunPod balance, GPU spot price, calendar.** `curl -fsS -H "Authorization: Bearer $HF_TOKEN" https://huggingface.co/api/models/meta-llama/Llama-3.1-8B-Instruct` returns 200. RunPod balance ≥ $25 (3× expected; pod retries common on SECURE). A100-SXM4 80GB SECURE spot ≤ $2.00/hr (else wait or switch region). M4 = 4h block, M6 = 5h block.
+
+## Run it on Modal
+
+**Use this for the M4 probe (Arm 1 and Arm 2).** The RunPod steps under "Launch" are kept for the record: in May they took 512 pods and gave no result, because no pod got a public address. Here vLLM, kvwarden and the load generator share one container and talk over localhost.
+
+**Two changes to the plan, made on 2026-12-24, before any GPU data exists.** The 1.5x, 1.2x and 0.7 thresholds are unchanged.
+
+1. **Arm 2 now really cuts the flooder's load by 4x.** The bias slows the flooder's arrivals from 32 to 8 requests per second. The token bucket already lets only 10 per second through (`rate_limit_rpm: 600`), and "more than 300 in 30 s" is that same 10 per second. So with the first settings (4x, 300, 30 s) the engine gets about 9 requests per second instead of 10, and the arms are almost the same. The probe would almost certainly have reported "no effect", whatever the truth is. The new settings are 12.8x, 60, 30 s: 32 / 12.8 = 2.5 per second, a quarter of 10. `test_arm2_cuts_what_the_engine_sees_by_four` shows both.
+2. **The two rescales are fixed in advance.** Both add about 390 tokens per prompt that are not shared, and answers of up to 256 tokens instead of 128. `rescale1` uses memory 0.35 and `rescale2` uses 0.30. The base prompts are one short question each, so expect the base smoke to miss. By estimate, not measurement, the cache holds about 90k tokens at 0.35 and 58k at 0.30. Much longer prompts were rejected: by the same kind of estimate the GPU would run out of compute first, and both arms would fail for a reason that has nothing to do with the cache.
+
+What a result means: Arm 2 is a ceiling. It sends the engine a quarter of the flooder's requests all the time, which a real policy would do only under pressure. A result under 1.2x says that even this does not help here. A result over 1.5x says that there is room, not that kvwarden's cache-pressure admission works. That needs Arm 3. Either way it holds for this workload, this GPU and one run of three seeds.
+
+Rehearse without a GPU (about 90 seconds, needs `pip install -e ".[dev]"`):
+
+```bash
+python scripts/gate3_probe.py --mock --out /tmp/gate3_mock \
+  --duration-s 6 --smoke-s 3 --warmup-s 2 --mock-kv-capacity 500
+```
+
+It must end with `[gate3] complete`. The numbers are from a mock engine and mean nothing. With `--mock-kv-capacity 900000` it must end with `regime_not_reached`.
+
+The real run costs money. Before every start:
+
+- `modal billing summary`: metered cost so far plus $10.50 (the 3 hour timeout at $3.50) must fit the budget.
+- `modal app list`: nothing may be running.
+- `modal secret list`: `huggingface-secret` must exist, with a token that may read `meta-llama/Llama-3.1-8B-Instruct`.
+- The commit is checked out and the working tree is clean. The script refuses to start otherwise.
+
+```bash
+pip install modal==1.7.1
+modal run scripts/gate3_modal.py::prepare              # CPU only
+modal run --detach scripts/gate3_modal.py::probe --run-id gate3_YYYYMMDD
+```
+
+`prepare` downloads the model, checks that vLLM can find it offline, and runs the rehearsal in the same image. The GPU step refuses to start until `prepare` has passed for that commit.
+
+Start `probe` once. `max_containers=1` holds only inside one `modal run`, so a second start in another terminal would rent a second GPU.
+
+The GPU step runs one 60 s smoke per regime until the gauge p99 passes 0.5, then one Arm 1 cell that must pass 0.7, then the other five cells. About 70 minutes if nothing rescales. The estimate comes from cell lengths, not from a real run.
+
+How it ends:
+
+| Status | Meaning | Next |
+|---|---|---|
+| `complete` | six cells saved | read `result` in `summary.json` |
+| `regime_not_reached` | the cache never filled in three regimes | stop. This is not a null result about the idea |
+| `overloaded` | over 1% of the quiet requests in a full cell failed | stop. The server had too much load for a verdict. This is not a null result either. By estimate the rescales sit close to this point, so it can happen |
+| `out_of_time` | stopped before a cell that could pass the time limit | check the spend, then the same command with `--window 2` |
+| `failed` | a cell gave no usable data | read `server.log` and the engine log in the cell folder. Do not start again before the cause is known |
+
+A `result` of `invalid` means that the run cannot carry a verdict, for example because the arms got the same load.
+
+After every run:
+
+```bash
+modal app list                                          # stop anything still running: modal app stop <id>
+modal volume get kvwarden-gate3-results gate3_YYYYMMDD results/
+modal billing summary
+```
+
+Commit the whole folder, `summary.json` included, whatever it says.
 
 ## Launch
 

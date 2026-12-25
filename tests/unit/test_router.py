@@ -12,12 +12,16 @@ import time
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
 
 import kvwarden.router.router as router_module
 from kvwarden.common.config import KVWardenConfig, ModelConfig
+from kvwarden.router.admission import AdmissionTimeoutError
 from kvwarden.router.router import (
     ModelState,
     WorkloadRouter,
+    _bucket_max_tokens,
     classify_request_length,
 )
 
@@ -49,6 +53,18 @@ class TestClassifyRequestLength:
         assert classify_request_length(max_tokens=64, input_tokens=2048) == "long"
         # max_tokens dominates
         assert classify_request_length(max_tokens=2048, input_tokens=64) == "long"
+
+    def test_missing_or_null_uses_the_default(self) -> None:
+        assert classify_request_length(_bucket_max_tokens({})) == "short"
+        assert classify_request_length(_bucket_max_tokens({"max_tokens": None})) == (
+            "short"
+        )
+
+    @pytest.mark.parametrize("value", ["1", "lots", [1], {}, True, float("nan")])
+    def test_unreadable_length_goes_last(self, value: object) -> None:
+        """Otherwise a client could jump the queue by sending a length as text."""
+        size = _bucket_max_tokens({"max_tokens": value})
+        assert classify_request_length(size) == "xlarge"
 
 
 # ---------------------------------------------------------------------------
@@ -235,6 +251,171 @@ class TestEvictionOrdering:
         assert evicted is not None
         assert evicted in ["model-0", "model-1", "model-2"]
         assert evicted not in router._models
+
+
+# ---------------------------------------------------------------------------
+# Tenant slot accounting on the way to admission
+# ---------------------------------------------------------------------------
+
+
+class TestTenantSlotRelease:
+    """Whatever happens before admission, the tenant slot comes back."""
+
+    def _make_router(
+        self, scheduling: str = "fifo", max_concurrent: int = 4
+    ) -> WorkloadRouter:
+        cfg = KVWardenConfig(
+            port=9999,
+            max_concurrent=max_concurrent,
+            models=[ModelConfig(model_id="m", engine="vllm")],
+        )
+        cfg.tenant_defaults.scheduling = scheduling
+        router = WorkloadRouter(config=cfg)
+        adapter = MagicMock()
+        adapter.is_healthy = True
+        adapter.forward_request = AsyncMock(return_value={"usage": {}})
+        router._models["m"] = ModelState(
+            config=ModelConfig(model_id="m"), adapter=adapter
+        )
+        return router
+
+    @staticmethod
+    def _held(router: WorkloadRouter, tenant: str = "t") -> tuple[int, int]:
+        """Slots the tenant holds, by both of the ledger's counters."""
+        record = router.tenant_manager._tenants[tenant]
+        return (
+            record.usage.active_requests,
+            record.budget.max_concurrent_requests - record._available,
+        )
+
+    @pytest.mark.parametrize("scheduling", ["fifo", "drr"])
+    @pytest.mark.parametrize("value", [None, "100", "lots", [1], {"a": 1}, 1e999, True])
+    async def test_odd_max_tokens_is_served_and_released(
+        self, value: object, scheduling: str
+    ) -> None:
+        router = self._make_router(scheduling=scheduling)
+        payload = {"model": "m", "prompt": "hi", "max_tokens": value}
+
+        await router.route_request("m", "/v1/completions", payload, tenant_id="t")
+
+        # The engine owns validation: it gets the body exactly as sent.
+        router._models["m"].adapter.forward_request.assert_awaited_once_with(
+            "/v1/completions", payload, stream=False
+        )
+        assert self._held(router) == (0, 0)
+        assert router.admission_controller.in_flight == 0
+
+    async def test_error_before_admission_releases_the_slot(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        router = self._make_router()
+
+        def boom(*args: object) -> str:
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr(router_module, "classify_request_length", boom)
+        for _ in range(3):
+            with pytest.raises(RuntimeError, match="boom"):
+                await router.route_request(
+                    "m", "/v1/completions", {"model": "m"}, tenant_id="t"
+                )
+
+        assert self._held(router) == (0, 0)
+        assert router.admission_controller.in_flight == 0
+
+    async def test_cancelled_while_queued_releases_both_slots(self) -> None:
+        router = self._make_router(max_concurrent=1)
+        assert await router.admission_controller.acquire()
+
+        task = asyncio.create_task(
+            router.route_request("m", "/v1/completions", {"model": "m"}, tenant_id="t")
+        )
+        while router.admission_controller.queue_depth == 0:
+            await asyncio.sleep(0)
+        assert self._held(router) == (1, 1)
+
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert self._held(router) == (0, 0)
+
+        router.admission_controller.release()
+        assert router.admission_controller.in_flight == 0
+
+    async def test_refused_admission_releases_the_slot_once(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        router = self._make_router()
+        monkeypatch.setattr(
+            router.admission_controller, "acquire", AsyncMock(return_value=False)
+        )
+        with pytest.raises(AdmissionTimeoutError):
+            await router.route_request(
+                "m", "/v1/completions", {"model": "m"}, tenant_id="t"
+            )
+        assert self._held(router) == (0, 0)
+
+    async def test_enqueue_accepts_odd_max_tokens(self) -> None:
+        router = self._make_router()
+        task = asyncio.create_task(
+            router.enqueue_request("m", "/v1/completions", {"max_tokens": None})
+        )
+        while router.queue_depths()["short"] == 0:
+            assert not task.done()
+            await asyncio.sleep(0)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+    async def test_cancelled_while_closing_the_engine_stream(self) -> None:
+        """Closing the engine connection can wait. A cancel that lands there
+        must not skip the release."""
+        router = self._make_router()
+        closing = asyncio.Event()
+
+        class SlowToClose:
+            def __aiter__(self) -> "SlowToClose":
+                return self
+
+            async def __anext__(self) -> bytes:
+                raise StopAsyncIteration
+
+            async def aclose(self) -> None:
+                closing.set()
+                await asyncio.sleep(60)
+
+        router._models["m"].adapter.forward_request = AsyncMock(
+            return_value=SlowToClose()
+        )
+        stream = await router.route_request(
+            "m", "/v1/completions", {"model": "m"}, tenant_id="t", stream=True
+        )
+
+        async def consume() -> None:
+            async for _ in stream:
+                pass
+
+        task = asyncio.create_task(consume())
+        await asyncio.wait_for(closing.wait(), timeout=5)
+        assert self._held(router) == (1, 1)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        assert self._held(router) == (0, 0)
+        assert router.admission_controller.in_flight == 0
+
+    async def test_null_max_tokens_over_http(self) -> None:
+        router = self._make_router()
+        app = web.Application()
+        app.router.add_post("/v1/completions", router.handle_request)
+        async with TestClient(TestServer(app)) as client:
+            resp = await client.post(
+                "/v1/completions",
+                json={"model": "m", "prompt": "hi", "max_tokens": None},
+                headers={"X-Tenant-ID": "t"},
+            )
+            assert resp.status == 200
+        assert self._held(router) == (0, 0)
 
 
 # ---------------------------------------------------------------------------
