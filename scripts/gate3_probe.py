@@ -242,6 +242,8 @@ def run_plan(
     def do(name: str, arm: str, seed: int, regime: Regime, dur: float) -> dict | None:
         """Run one cell, or return None when there is no time left for it."""
         if name in state["done"]:
+            if not name.startswith("smoke_"):
+                check_served(s, name)  # a restart may have cut in before this
             return state["done"][name]
         if now() + dur + (30 if s.mock else CELL_OVERHEAD_S) > deadline:
             return None

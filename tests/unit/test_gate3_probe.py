@@ -61,8 +61,8 @@ def write_cell(
             writer.writerows(items)
 
     for i in range(7):
-        # One slow request inside the warmup. It must not count.
-        items = [(started + 1, 9999.0, 9999.0, 5, "")]
+        # Slow requests inside the warmup, enough to move p99. They must not count.
+        items = [(started + 1, 9999.0, 9999.0, 5, "")] * 20
         items += [
             (started + 61 + k, 0.0, 60000.0, 0, quiet_error)
             if k < quiet_failed
@@ -209,6 +209,24 @@ def test_an_overloaded_cell_ends_the_run_before_the_next_one_is_paid(tmp_path):
     assert cells.ran == ["smoke_base", "base_arm1_seed0"]
     saved = json.loads((tmp_path / "slow" / "summary.json").read_text())
     assert saved["result"]["verdict"] == "overloaded"
+
+
+def test_a_restart_right_after_an_overloaded_cell_still_stops(tmp_path):
+    cells = FakeCells()
+    run(tmp_path, cells)
+    out = tmp_path / "run"
+    state = json.loads((out / "state.json").read_text())
+    state["status"] = "running"
+    for name in list(state["done"])[2:]:
+        del state["done"][name]
+    (out / "state.json").write_text(json.dumps(state))
+    subprocess.run(["rm", "-r", str(out / "base_arm1_seed0")], check=True)
+    write_cell(
+        out / "base_arm1_seed0", "arm1", 0, 0.9, quiet_error="timeout", quiet_failed=3
+    )
+    cells.ran.clear()
+    assert run(tmp_path, cells)["status"] == "overloaded"
+    assert cells.ran == []
 
 
 def test_cells_from_two_setups_never_mix(tmp_path):
@@ -390,8 +408,10 @@ def test_verdict_uses_the_locked_thresholds(tmp_path, arm2_ms, name):
 
 
 def test_the_warmup_is_left_out(tmp_path):
-    cell = six(tmp_path)[0]
-    assert (cell["quiet_p99_median_ms"], cell["quiet_p99_max_ms"]) == (100.0, 130.0)
+    for cell in six(tmp_path):
+        assert cell["quiet_requests"] == 1400
+        assert cell["quiet_p99_median_ms"] == 100.0
+        assert cell["quiet_p99_max_ms"] == 130.0
 
 
 @pytest.mark.parametrize("error", ["timeout", "HTTP 504: idle"])
@@ -399,6 +419,17 @@ def test_a_timeout_counts_as_its_full_wait(tmp_path, error):
     cell = six(tmp_path, {"quiet_error": error, "quiet_failed": 3})[3]
     assert cell["quiet_p99_median_ms"] == 60000.0
     assert (cell["quiet_timeouts"], cell["quiet_refused"]) == (21, 0)
+
+
+def test_a_first_token_before_a_timeout_is_the_wait(tmp_path):
+    cell = write_cell(tmp_path / "c", "arm1", 0, 0.9)
+    assert cell
+    path = tmp_path / "c" / "tenant_quiet_0.csv"
+    path.write_text(
+        "submit_time,ttft_ms,total_latency_ms,tokens_out,error\n"
+        "1100,70.0,60000.0,9,timeout\n"
+    )
+    assert summ.summarize_cell(tmp_path / "c", 60.0)["quiet_p99_min_ms"] == 70.0
 
 
 def test_an_empty_answer_is_an_error_and_not_a_fast_one(tmp_path):
@@ -475,6 +506,20 @@ def test_modal_probe_saves_to_the_volume():
         "on_save": "results.commit"
     }
     assert "budget_s=BUDGET_S" in ast.unparse(call)
+    # The first thing it does after the name check: no GPU time on an image
+    # that `prepare` has not passed.
+    guards = [ast.unparse(n.test) for n in probe.body if isinstance(n, ast.If)]
+    assert guards[1] == "not _ready_file().exists()"
+
+
+def test_a_cell_is_not_returned_without_the_gauge_check():
+    tree = ast.parse((REPO / "scripts" / "gate3_probe.py").read_text())
+    (cell,) = (
+        n
+        for n in tree.body
+        if isinstance(n, ast.FunctionDef) and n.name == "execute_cell"
+    )
+    assert ast.unparse(cell.body[-2]) == "check_gauge(out.name, gauge)"
 
 
 def test_the_image_has_what_the_bench_imports():

@@ -111,7 +111,7 @@ How it ends:
 |---|---|---|
 | `complete` | six cells saved | read `result` in `summary.json` |
 | `regime_not_reached` | the cache never filled in three regimes | stop. This is not a null result about the idea |
-| `overloaded` | over 1% of the quiet requests in a full cell failed | stop. The server had too much load for a verdict. This is not a null result either |
+| `overloaded` | over 1% of the quiet requests in a full cell failed | stop. The server had too much load for a verdict. This is not a null result either. By estimate the rescales sit close to this point, so it can happen |
 | `out_of_time` | stopped before a cell that could pass the time limit | check the spend, then the same command with `--window 2` |
 | `failed` | a cell gave no usable data | read `server.log` and the engine log in the cell folder. Do not start again before the cause is known |
 

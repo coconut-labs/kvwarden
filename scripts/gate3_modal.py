@@ -98,6 +98,8 @@ def _check_weights() -> None:
     image=image,
     # Only this CPU step sees the token. The GPU step reads the volume offline.
     secrets=[modal.Secret.from_name("huggingface-secret")],
+    cpu=2.0,
+    memory=8192,
     volumes={WEIGHTS: weights},
     timeout=3600,
     max_containers=1,
@@ -106,7 +108,7 @@ def _check_weights() -> None:
 def prepare() -> None:
     """Everything that can fail without a GPU, on a cheap CPU container.
 
-    Downloads the model, checks it offline, starts vLLM's command line, and runs
+    Downloads the model, checks it offline, imports vLLM's server, and runs
     a short rehearsal on the mock engine in the same image the GPU will use.
     """
     from huggingface_hub import snapshot_download
@@ -116,10 +118,10 @@ def prepare() -> None:
     # Neither of these needs the token, so they do not get it.
     env = {k: v for k, v in os.environ.items() if "TOKEN" not in k}
     subprocess.run(
-        ["python", "-m", "vllm.entrypoints.openai.api_server", "--help"],
+        # Not "--help": without a GPU, vLLM fails while it builds that text.
+        [sys.executable, "-c", "import vllm.entrypoints.openai.api_server"],
         env=env,
         check=True,
-        stdout=subprocess.DEVNULL,
     )
     rehearsal = [sys.executable, f"{REMOTE_REPO}/scripts/gate3_probe.py", "--mock"]
     rehearsal += ["--out", "/tmp/rehearsal", "--mock-kv-capacity", "500"]
