@@ -3,7 +3,7 @@
 # This is the config the launch-post hero number comes from. It runs
 # Llama-3.1-8B-Instruct on a single GPU (A100/H100/80GB) and applies
 # per-tenant token-bucket rate limiting at the budget gate so a noisy
-# neighbor cannot starve a quiet tenant.
+# neighbor slows a quiet tenant down less.
 #
 # Measured (results/gate2_preprint_v3/, 1x A100, vLLM 0.19.1, 300 s, first 10 s
 # left out of every arm, one run per arm, n=310 to 311):

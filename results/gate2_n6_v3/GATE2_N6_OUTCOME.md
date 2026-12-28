@@ -53,7 +53,7 @@ the strongest test of the per-tenant token-bucket mechanism we've shipped to dat
   Aggregate p99 including warmup: 2078 ms (one outlier per tenant from cold-start).
 - Same Poisson arrivals per tenant (independent RNG seeds).
 - All 5 quiet tenants and the flooder share a single vLLM engine (Llama-3.1-8B).
-- Flooder rejected requests: 6488 / 9497 = 68% (rate-limit at 10 RPS doing its job).
+- Flooder rejected requests: 6460 / 9469 = 68% (rate-limit at 10 RPS doing its job).
 
 ## What this DOESN'T claim
 

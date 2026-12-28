@@ -36,15 +36,15 @@ Gimlet is the only production competitor with fairness, and they're a managed mu
 - **Landing page:** kvwarden.org with waitlist.
 - **Code:** 4,100 LOC src, 2,900 LOC tests, ~200 unit tests passing, CI-gated lint + format.
 - **Empirical gate ladder v0.2 — 4 gates, 3 CONFIRM + 1 PASS:**
-  - Gate 2.1 (N=8 tenants, A100, Llama-3.1-8B): CONFIRM
-  - Gate 2.4 (Mixtral-8×7B MoE, 2×A100 TP=2): CONFIRM with engine-headroom caveat
+  - Gate 2.1 (N=8 tenants, 1x H100, Llama-3.1-8B): CONFIRM
+  - Gate 2.4 (Mixtral-8×7B MoE, 2×H100 TP=2): CONFIRM with engine-headroom caveat
   - Gate 2.3 (Llama-3.1-70B, 4×H100 TP=4): CONFIRM — mechanism scales 8B→70B and 1-GPU→TP=4; p50 ratio flat (1.03× at 8B → 1.07× at 70B)
   - Gate 2.2 (mixed prompt-length distribution): PASS
 - **Total compute spend across full experimental arc:** ~$24 on RunPod, self-funded.
 
 ## Honest caveats
 
-Measured: 1x A100 at 32 RPS flooder, 2-tenant and 6-tenant, vLLM 0.19.1, Llama-3.1-8B. FIFO did not starve the quiet tenant there (1.56× of solo). Mechanism code path exercised cleanly at 70B TP=4 and N=8. Not yet validated: saturated-H100 regime (Gate 2.1b, flooder at 128 RPS or N=16). Not yet shipped: 7-day soak, chaos testing, production design-partner deployment. This is v0.1, not v1.0. Beta users wanted.
+Measured: 1x A100 at 32 RPS flooder, 2-tenant and 6-tenant, vLLM 0.19.1, Llama-3.1-8B. FIFO did not starve the quiet tenant there (1.56× of solo). At 128 RPS on 1x H100 (N=8, 180 s) the slowest quiet tenant's p99 was 109.0 ms on FIFO and 52.5 ms with the bucket, against 45.0 ms solo. Mechanism code path exercised cleanly at 70B TP=4 and N=8. Not yet done: a FIFO sweep on H100, so we don't know where between 32 and 128 RPS it passes 2×. Not yet shipped: 7-day soak, chaos testing, production design-partner deployment. This is v0.1, not v1.0. Beta users wanted.
 
 ## Use of funds — $500K–$1.5M pre-seed
 

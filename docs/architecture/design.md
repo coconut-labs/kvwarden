@@ -102,7 +102,7 @@ Admission contract — there is no `AdmissionDecision` type. `AdmissionControlle
 
 **Priority queues with SLO tiers.** You need SLO definitions to have SLO-aware priorities. Today our tenants do not ship with SLOs — they ship with budgets. Asking operators to write "gold tier gets p99 TTFT < 100ms" before they can use the product is a nonstarter for the Ollama-to-Dynamo audience. We may add priority tiers in 0.2 once we have real operator data on what SLO shapes they care about; until then, `priority: 1` is the default and the bucket does the work.
 
-**Latency-based backoff (AIMD, BBR-style).** Reactive schemes wait until p99 TTFT is already degraded, then back off. That's a lagging signal. A flood hits hard within a second and the damage is done before a latency-observer controller has a chance to react. The bucket is proactive — it never lets the flooder get to the engine in the first place, so p99 never degrades.
+**Latency-based backoff (AIMD, BBR-style).** Reactive schemes wait until p99 TTFT is already degraded, then back off. That's a lagging signal. A flood hits hard within a second and the damage is done before a latency-observer controller has a chance to react. The bucket is proactive — it turns away what is over quota before it reaches the engine.
 
 ## What the cache manager IS and ISN'T
 

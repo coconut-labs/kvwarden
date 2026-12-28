@@ -44,7 +44,7 @@ class Reference:
 
 
 # Pinned from docs/launch/gate0_launch_post.md + per-flavor OUTCOMEs.
-# Updating these requires re-running the corresponding gate.
+# tests/unit/test_published_numbers.py checks 2tenant and n6 against the raw CSVs.
 REFERENCES: dict[str, Reference] = {
     "2tenant": Reference(
         flavor="2tenant",
@@ -152,7 +152,7 @@ def render_comparison(
     table.add_row(
         "Flooder 429 rate",
         f"{user_flooder_429_rate * 100:.1f}%",
-        "[dim]>90%[/dim]",
+        "[dim]68%[/dim]",
         "[green]ok[/green]" if user_flooder_429_rate > 0.5 else "[yellow]low[/yellow]",
     )
 

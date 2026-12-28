@@ -11,7 +11,7 @@ This is not a claim that we ran three models. It is a claim about what kind of m
 | Model | Arch | Params | GPU(s) | Solo p99 (ms) | FIFO p99 under flooder (ms) | Token-bucket p99 under flooder (ms) | Fairness ratio (TB p50 / solo p50) | Starvation delta (FIFO p99 / solo p99) |
 |---|---|---:|---|---:|---:|---:|---:|---:|
 | Llama-3.1-8B-Instruct | dense | 8B | 1x A100-SXM4 80GB | 52.4 [1] | 81.5 [1] | 61.5 [1] | 1.08x [2] | 1.56x [1] |
-| Llama-3.1-70B-Instruct | dense, TP=4 | 70B | 4x H100 SXM 80GB | 766.8 [3] | [not measured: FIFO-contended arm omitted; no starvation baseline exists on vLLM 0.19.1, see [1]] | 1238.6 [3] | 1.07x | [not measured] |
+| Llama-3.1-70B-Instruct | dense, TP=4 | 70B | 4x H100 SXM 80GB | 766.8 [3] | [not measured: FIFO-contended arm omitted] | 1238.6 [3] | 1.07x | [not measured] |
 | Mixtral-8x7B-Instruct-v0.1 | MoE (8 experts, top-2), TP=2 | 46.7B total / 12.9B active | 2x H100 SXM 80GB | 84.9 | 122.7 [4] | 109.7 | 1.94x [5] | 1.45x [4] |
 
 [1] First 10 seconds left out of all three arms, n=310/311/311. With nothing left out: 53.9, 1585.1 and 1230.2 ms. Until December 2026 this table trimmed only the token-bucket arm, see `results/CORRECTIONS.md` C8. At 1.56x of solo, FIFO is below the 2x our runbook calls starvation.
@@ -34,7 +34,7 @@ The matrix does NOT prove:
 - **Multi-node sharding.** All three ran single-node. TP=4 crossed GPU boundaries on NVLink within one H100 SXM box; 2+ nodes via InfiniBand is untested.
 - **Zero cost-of-fairness.** Admitted traffic is capped at the token-bucket rate — aggregate tokens/second is lower than unregulated FIFO. Fairness at a fixed cost, not free fairness.
 - **Engine saturation on Mixtral.** The FIFO arm didn't starve at this flooder rate. Showing recovery from starvation on MoE needs higher flooder RPS or a TP=1 engine.
-- **Starvation on 8B with vLLM 0.19.1.** FIFO reached 1.56x of solo at 32 RPS on an A100. The 523x figure is from vLLM 0.8.5, in a 120 s run whose queue was still growing.
+- **Starvation in the 8B row.** FIFO reached 1.56x of solo there, at 32 RPS on an A100. On an H100 at 128 RPS with N=8 the slowest quiet tenant reached 2.4x (109.0 ms against 45.0 ms, `results/h100_adversarial_sweep_20260421/`). The 523x figure is from vLLM 0.8.5, in a 120 s run whose queue was still growing.
 
 Next measurement: Gate 3 (N>=16 tenants) is the 90-day bet.
 

@@ -153,7 +153,7 @@ CI runs this matrix on Python 3.11 and 3.12; a red PR cannot merge.
 
 ## Honesty log
 
-Every metric we under-counted and the fix is in [`results/CORRECTIONS.md`](results/CORRECTIONS.md). TTFT measurement was rebuilt mid-project after a shadow review caught the original harness timing SSE first-frame RTT instead of first non-empty token (C2/C5). The 8B hero numbers leave out the first 10 s of every arm. Until December 2026 only the kvwarden arm was trimmed, which turned a 1.3x gap into 26x (C8).
+Every metric we under-counted and the fix is in [`results/CORRECTIONS.md`](results/CORRECTIONS.md). TTFT measurement was rebuilt mid-project after a shadow review caught the original harness timing SSE first-frame RTT instead of first non-empty token (C2/C5). The 8B hero numbers leave out the first 10 s of every arm. Until December 2026 only the kvwarden arm was trimmed, which made the gap look far larger than it is (C8).
 
 ## Getting help
 

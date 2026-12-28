@@ -32,7 +32,7 @@ vLLM's continuous-batch scheduler is **tenant-blind by design**. Every admitted 
 
 **Why DRR alone doesn't work.** We tried Deficit Round Robin admission priority next (Arm 3, then Arm 4 with a tight cap=16). DRR successfully reorders the *admission* queue by tenant deficit, but the saturation lives one layer down — inside vLLM's continuous batcher. The reordering never propagates. Arm 4's tight cap made things worse: slot release rate (16 / ~45s avg hold ≈ 0.36 slot/s) couldn't service even the quiet user's 1 RPS without queueing.
 
-**What works: rate-limit at the budget gate, *before* engine admission.** If the flooder is 429'd at the rate-limit before its requests ever reach vLLM's queue, the queue stays composed of quiet's traffic plus only the flooder's quota share. The engine never saturates. The quiet user's TTFT stays at baseline.
+**What works: rate-limit at the budget gate, *before* engine admission.** If the flooder is 429'd at the rate-limit before its requests ever reach vLLM's queue, the queue stays composed of quiet's traffic plus only the flooder's quota share. The quiet user's TTFT stays closer to baseline.
 
 The token-bucket variant matters: a 60-second sliding window takes ~19 seconds to accumulate enough flooder history to trigger 429s, and during that warmup the engine saturates anyway. The token bucket fires from t=0.
 

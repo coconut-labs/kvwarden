@@ -17,7 +17,7 @@ kvwarden serve --config configs/quickstart_fairness.yaml
 
 A token-bucket rate limit at the budget gate (10-line YAML config) brings the same quiet user to **61.5 ms p99, 1.17× of solo** under the same flooder. That is about 1.3× better than FIFO. The flooder gets a 429 on 68% of its requests.
 
-![Quiet-tenant TTFT under noisy-neighbor contention](figures/launch_hero_chart.png)
+![Quiet-tenant TTFT under noisy-neighbor contention](launch/figures/launch_hero_chart.png)
 
 Source: `results/gate2_preprint_v3/` (300 s sustained per arm, vLLM 0.19.1, n=310/311/311 quiet samples after leaving out the first 10 s of each arm). An earlier version of this page trimmed only the KVWarden arm and claimed a far larger gap, see [CORRECTIONS C8](../results/CORRECTIONS.md). C7 has the version-pin caveat. Original 5-arm 120 s experiment at vLLM 0.8.5 in `results/gate2_fairness_20260419/`.
 

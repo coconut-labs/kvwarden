@@ -79,7 +79,7 @@ measurement, the reference, and the delta ratio.
   "user_result": {
     "quiet_aggregate_p99_ms": 61.8,
     "flooder_p99_ms": 1720.0,
-    "flooder_429_rate": 0.94
+    "flooder_429_rate": 0.68
   },
   "reference": {
     "tokenbucket_p99_ms": 61.5,

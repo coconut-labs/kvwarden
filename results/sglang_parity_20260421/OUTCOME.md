@@ -8,7 +8,7 @@
 **InferGrid main tip:** `810e2c2` (PR #89)
 **Total cost:** ~$0.94 (37 min; ceiling was $5)
 
-> **Correction, December 2026.** This page first said SGLang's FIFO was 5.6× better than vLLM's. It compared this run without its first 10 s to a vLLM run that kept them. With the first 10 s left out of both, the quiet tenant's FIFO p99 is 283.2 ms on SGLang and 81.5 ms on vLLM, so SGLang is about 3.5× **slower** here. One run per engine. The verdict name below comes from the criteria set before the run, which use the saturated solo arm of this page, and it does not mean fairer than vLLM. See [CORRECTIONS C8](../CORRECTIONS.md).
+> **Correction, December 2026.** This page first said SGLang's FIFO was 5.6× better than vLLM's. It compared this run without its first 10 s to a vLLM run that kept them. With the first 10 s left out of both, the quiet tenant's FIFO p99 is 283.2 ms on SGLang and 81.5 ms on vLLM, so SGLang is about 3.5× **slower** at p99 here. The medians are about equal (55.4 and 58.3 ms). One run per engine. The verdict name below comes from the criteria set before the run, which use the saturated solo arm of this page, and it does not mean fairer than vLLM. See [CORRECTIONS C8](../CORRECTIONS.md).
 
 ## Verdict: **SGLang-internally-fairer**
 

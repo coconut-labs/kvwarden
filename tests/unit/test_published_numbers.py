@@ -81,26 +81,60 @@ def test_gap_is_the_same_with_or_without_the_first_10_s() -> None:
         assert round(ratio, 1) == 1.3
 
 
-# Figures that came from trimming one arm only. The files below may show them,
-# because they explain or record the correction.
-WITHDRAWN = re.compile(r"26\s?[x×]|\b29(\.4)?\s?[x×]|1[, ]?585|1\.14\s?[x×]")
-MAY_QUOTE = {"docs/launch/gate0_launch_post.md"}
+# Figures that came from trimming one arm only. A paragraph may show them when it
+# is marked as the correction.
+WITHDRAWN = re.compile(
+    r"(?<![\d.])(?:26|29|29\.4|1\.14)\s?(?:[x×]|times|-fold)|(?<![\d.])1[, ]?585"
+)
+CORRECTION = "> **Correction, December 2026.**"
 
 
-def test_withdrawn_figures_are_gone_from_the_docs() -> None:
+def withdrawn(text: str) -> list[str]:
+    return [
+        line
+        for line in text.splitlines()
+        if WITHDRAWN.search(line) and not line.startswith(CORRECTION)
+    ]
+
+
+@pytest.mark.parametrize("bad", ["26x", "26× better", "26 times", "29.4x", "1,585 ms"])
+def test_guard_sees_withdrawn_figures(bad: str) -> None:
+    assert withdrawn(f"FIFO is {bad}, see CORRECTIONS")
+
+
+@pytest.mark.parametrize("good", ["1.26x", "1.29× solo", "129x", "61.14x"])
+def test_guard_leaves_other_figures_alone(good: str) -> None:
+    assert not withdrawn(f"it is {good}")
+
+
+def test_withdrawn_figures_are_gone() -> None:
     files = [REPO / "README.md", REPO / "research_roadmap.md"]
     files += sorted((REPO / "docs").rglob("*.md"))
     files += sorted((REPO / "configs").glob("*.yaml"))
-    hits = [
-        f"{path.relative_to(REPO)}:{i}"
+    files += sorted((REPO / "src").rglob("*.py"))
+    files += sorted((REPO / "scripts").glob("*.py"))
+    hits = {
+        str(path.relative_to(REPO)): found
         for path in files
-        if str(path.relative_to(REPO)) not in MAY_QUOTE
-        for i, line in enumerate(path.read_text().splitlines(), 1)
-        if WITHDRAWN.search(line) and "CORRECTIONS" not in line
-    ]
-    assert hits == []
+        if (found := withdrawn(path.read_text()))
+    }
+    # The footnote lists the untrimmed values and says that is what they are.
+    hits.pop("docs/launch/frontier_coverage.md", None)
+    assert hits == {}
 
 
-def test_withdrawn_figures_are_gone_from_the_man_pages() -> None:
-    for name, page in _manpages.PAGES.items():
-        assert not WITHDRAWN.search(page), name
+@pytest.mark.parametrize("where", ["readme", "man"])
+def test_tables_show_the_reference(where: str) -> None:
+    text = (
+        (REPO / "README.md").read_text()
+        if where == "readme"
+        else _manpages.PAGES["tenants"]
+    )
+    ref = REFERENCES["2tenant"]
+    rows = [line for line in text.splitlines() if line.startswith("|")]
+    for name, value in (
+        ("Solo", ref.solo_p99_ms),
+        ("FIFO", ref.fifo_p99_ms),
+        ("token", ref.tokenbucket_p99_ms),
+    ):
+        assert any(name in row and f"{value} ms" in row for row in rows), name

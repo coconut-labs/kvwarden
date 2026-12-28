@@ -251,7 +251,9 @@ the token bucket, so 29x of solo, 1.14x of solo, and 26x between the two flooded
 
 All seven quiet requests slower than 200 ms in the FIFO run were sent in its first 8 s. The
 token-bucket run started the same way: five such requests, the slowest 5,818 ms. We read this as
-engine warm-up. The engine logs of these runs were not kept, so that is an inference.
+engine warm-up. The engine logs of these runs were not kept, so that is an inference. The router
+logs support it: the solo run got one warm-up request before the bench, and the two flooded runs
+got none. That makes the old 29x of solo invalid for a second reason.
 
 C7 also says that Arm 1's per-window p99 "stays in 800-2,500 ms range". It does not. After the
 first window the 29 windows are between 57 and 88 ms.
@@ -269,8 +271,15 @@ FIFO against the token bucket is **1.3x**, with the first 10 s left out of both 
 
 **What follows:**
 - This run does not show starvation. The runbook (`docs/launch/gate2_fairness_runbook.md`) set 2x
-  of solo as the line below which there is nothing to fix. FIFO is at 1.56x. Its slowest quiet
+  of solo as the line below which there is nothing to fix. It reads the whole-run p99, and here we
+  apply it to the trimmed one. FIFO is at 1.56x. Its slowest quiet
   request after the first 10 s took 87.9 ms.
+- FIFO did pass 2x elsewhere, on 1x H100 with vLLM 0.19.1 and Llama-3.1-8B, first 10 s left out.
+  At 128 RPS with 7 quiet tenants (180 s, `h100_adversarial_sweep_20260421/`) the slowest one's p99
+  is 109.0 ms on FIFO and 52.5 ms with the token bucket, against 45.0 ms solo. All 7 together are at
+  71.2 ms on FIFO. With mixed prompt lengths at 32 RPS (`gate22_mixed_20260421/`) that report gives
+  231.8 ms on FIFO and 132.0 ms with the token bucket. Its baseline of 79.0 ms is a lone flooder,
+  not a quiet tenant. Each is one run per arm.
 - The token bucket does not remove the slow start.
 - The flooder pays: 6,488 of its 9,497 requests got a 429.
 - Part of the gap may be the machine. Each arm ran once, on its own rented machine. Two solo runs
@@ -279,13 +288,15 @@ FIFO against the token bucket is **1.3x**, with the first 10 s left out of both 
   1.13x, and the slowest tenant is at 1.24x, not 1.21x.
 - N=8 on H100 (`gate21_n8_20260421/`): unchanged. All three arms were trimmed the same way.
 - SGLang (`sglang_parity_20260421/`): the claim that SGLang's FIFO is 5.6x better than vLLM's
-  compared a trimmed SGLang run with the untrimmed vLLM one. With one rule it is the other way
-  round: 283.2 ms on SGLang, 81.5 ms on vLLM, about 3.5x slower.
+  compared a trimmed SGLang run with the untrimmed vLLM one. With one rule SGLang is about
+  3.5x slower at p99: 283.2 ms against 81.5 ms. The medians are about equal, 55.4 and 58.3 ms.
 - The 523x on vLLM 0.8.5 is a separate 120 s run whose queue was still growing at the end. It is
   not a steady-state figure and should not be cited as one.
 
-**Method:** `sorted(ttft)[int(n * 0.99)]` over successful requests, time measured from the first
-quiet request. `tests/unit/test_published_numbers.py` recomputes the figures from the CSVs, and
+**Method:** for the 2-tenant and N=6 figures, `sorted(ttft)[int(n * 0.99)]` over successful
+requests, time measured from the tenant's first request. N=8, SGLang and mixed-prompt figures are
+quoted as their reports give them, with interpolated percentiles that differ by up to 4%.
+`tests/unit/test_published_numbers.py` recomputes the p99s of the 2-tenant and N=6 runs, and
 `scripts/generate_launch_chart_v3.py` draws the chart from the same files.
 
 **Not changed:** the CHANGELOG entries of past releases, `PROGRESS.md`, which is a dated log, and
