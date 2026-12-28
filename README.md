@@ -7,17 +7,21 @@
 
 Tenant-fair LLM inference on one GPU. Sits in front of vLLM/SGLang, rate-limits per tenant at admission, and keeps a quiet user fast while a noisy neighbor floods the same engine.
 
-![Quiet-tenant TTFT under noisy-neighbor contention — solo 53.9 ms vs FIFO 1,585 ms vs token-bucket 61.5 ms on A100 + Llama-3.1-8B + vLLM 0.19.1](https://raw.githubusercontent.com/coconut-labs/kvwarden/main/docs/launch/figures/launch_hero_chart.png)
+![Quiet-tenant p99 TTFT with the first 10 s left out: solo 52.4 ms, FIFO 81.5 ms, token bucket 61.5 ms, on A100 + Llama-3.1-8B + vLLM 0.19.1](https://raw.githubusercontent.com/coconut-labs/kvwarden/main/docs/launch/figures/launch_hero_chart.png)
 
-**Hero number.** A100-SXM4, Llama-3.1-8B, vLLM 0.19.1, two tenants sharing one engine, 300 s sustained:
+**Hero number.** 1x A100-SXM4, Llama-3.1-8B, vLLM 0.19.1, two tenants sharing one engine (flooder 32 RPS, quiet 1 RPS), 300 s, run 19 April 2026. The first 10 s are left out of every row:
 
-| | Quiet user TTFT p99 |
-|---|---:|
-| Solo (no contention) | **53.9 ms** |
-| FIFO under flooder (no rate-limit) | **1,585 ms** (29x starvation) |
-| kvwarden token-bucket under flooder | **61.5 ms** (1.14x solo) |
+| | Quiet user TTFT p99 | n |
+|---|---:|---:|
+| Solo (no contention) | **52.4 ms** | 310 |
+| FIFO under flooder (no rate-limit) | **81.5 ms** (1.56x solo) | 311 |
+| kvwarden token-bucket under flooder | **61.5 ms** (1.17x solo) | 311 |
 
-Ten lines of YAML. No application code change. Raw artifacts: [`results/gate2_preprint_v3/`](results/gate2_preprint_v3/).
+FIFO is about 1.3x slower than the token bucket at p99. This is one run per arm, each on its own rented machine, and the flooder pays for it: 68% of its requests get a 429. By our own runbook (2x of solo) this run does not show starvation.
+
+> **Correction, December 2026.** This page used to say 1,585 ms against 61.5 ms, or 26x. That left the first 10 s out of the kvwarden run and kept them in the FIFO run. With one rule for both, the gap is about 1.3x. Details: [CORRECTIONS C8](results/CORRECTIONS.md).
+
+Ten lines of YAML. No application code change. Raw artifacts: [`results/gate2_preprint_v3/`](results/gate2_preprint_v3/) (both flooded runs) and [`results/gate2_preprint_pod2_partial/`](results/gate2_preprint_pod2_partial/) (solo).
 
 ```bash
 pip install kvwarden
@@ -149,7 +153,7 @@ CI runs this matrix on Python 3.11 and 3.12; a red PR cannot merge.
 
 ## Honesty log
 
-Every metric we under-counted and the fix is in [`results/CORRECTIONS.md`](results/CORRECTIONS.md). TTFT measurement was rebuilt mid-project after a shadow review caught the original harness timing SSE first-frame RTT instead of first non-empty token (C2/C5). The 8B hero numbers exclude a 10 s JIT warmup window per C7; all 29 post-warmup windows sit between 36 ms and 65 ms.
+Every metric we under-counted and the fix is in [`results/CORRECTIONS.md`](results/CORRECTIONS.md). TTFT measurement was rebuilt mid-project after a shadow review caught the original harness timing SSE first-frame RTT instead of first non-empty token (C2/C5). The 8B hero numbers leave out the first 10 s of every arm. Until December 2026 only the kvwarden arm was trimmed, which turned a 1.3x gap into 26x (C8).
 
 ## Getting help
 

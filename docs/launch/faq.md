@@ -36,7 +36,7 @@ No. KVWarden requires CUDA because the engines it wraps require CUDA. vLLM and S
 
 ## How do I hand-wave the H100 vs A100 starvation delta if someone asks?
 
-The honest one-liner: *A100 at 32 RPS flooder is the saturation regime where FIFO starves and the mechanism is load-bearing. H100 at the same offered load has enough headroom that FIFO doesn't starve, so the TTFT delta shrinks — the mechanism is exercised but not stressed. Gate 2.1b reruns H100 at 128 RPS or N=16 to force saturation, and we'll publish that number next.* That's the full answer, and it's better than a tidier one because it names the exact axis — offered-load-to-capacity ratio — that determines whether fairness is load-bearing. If the questioner is sophisticated, they'll recognize that framing as correct. If they're not, the phrase "H100 has more headroom so FIFO doesn't starve as badly" is the five-word version.
+The honest one-liner: *On vLLM 0.19.1 we have not seen FIFO starve a quiet tenant on either card at 32 RPS. With the first 10 s left out, FIFO is at 1.56x of solo p99 on an A100 with one quiet tenant and about 1.2x on an H100 with seven. The token bucket is at 1.17x and 1.05x.* An earlier version of this answer said the A100 was the regime where FIFO starves. That came from a comparison that trimmed only our own run, see [CORRECTIONS C8](../../results/CORRECTIONS.md). The 523x starvation figure is from vLLM 0.8.5, in a 120 s run whose queue was still growing.
 
 ## What happens when a tenant exceeds their quota?
 

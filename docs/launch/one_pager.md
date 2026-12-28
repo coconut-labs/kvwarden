@@ -4,13 +4,13 @@
 
 ## The problem
 
-Multi-tenant LLM inference on a shared engine is a starvation problem. vLLM's continuous-batch scheduler is tenant-blind by design: once a flooder fills the engine queue, every other user's request sits behind flooder prefills. Every existing solution that fixes this requires Kubernetes (Dynamo, llm-d, Mammoth, AIBrix) or accepts no-fairness (Ollama, vanilla vLLM/SGLang). The "multi-tenant on a small shared box without K8s" cell is empty.
+Multi-tenant LLM inference on a shared engine is a fairness problem. vLLM's continuous-batch scheduler is tenant-blind by design: once a flooder fills the engine queue, every other user's request sits behind flooder prefills. Every existing solution that fixes this requires Kubernetes (Dynamo, llm-d, Mammoth, AIBrix) or accepts no-fairness (Ollama, vanilla vLLM/SGLang). The "multi-tenant on a small shared box without K8s" cell is empty.
 
 ## The wedge
 
 Three things engines cannot do internally:
 
-1. **Per-tenant token-bucket rate limiting at the budget gate** — load-bearing mechanism, validated empirically. Quiet-tenant p99 TTFT under contention: 1,585 ms (FIFO) → 61.5 ms (KVWarden's token bucket), 1.14× of the solo baseline, A100 + vLLM 0.19.1, 300 s sustained, n=311. Generalized to N=6 tenants at 61.0 ms aggregate p99 (1.13× of solo).
+1. **Per-tenant token-bucket rate limiting at the budget gate** — load-bearing mechanism, validated empirically. Quiet-tenant p99 TTFT under contention: 81.5 ms (FIFO) → 61.5 ms (KVWarden's token bucket), about 1.3×. Solo is 52.4 ms, so 1.17× of solo. 1x A100, Llama-3.1-8B, vLLM 0.19.1, 300 s, first 10 s left out of every arm, n=310 to 311, one run per arm. At N=6 tenants the bucket gives 61.0 ms aggregate p99 (1.16× of solo). An earlier version claimed a far larger gap, see [CORRECTIONS C8](../../results/CORRECTIONS.md).
 2. **Multi-model lifecycle on a single GPU** — frequency+recency eviction, hot-swap routing, no K8s.
 3. **OpenAI-compatible HTTP API** in front of multiple engines, so app code doesn't change.
 
@@ -44,7 +44,7 @@ Gimlet is the only production competitor with fairness, and they're a managed mu
 
 ## Honest caveats
 
-Validated: A100 starvation regime at 32 RPS flooder, 2-tenant and 6-tenant, vLLM 0.19.1, Llama-3.1-8B. Mechanism code path exercised cleanly at 70B TP=4 and N=8. Not yet validated: saturated-H100 regime (Gate 2.1b on deck, bumps flooder to 128 RPS or N=16 to force H100 starvation). Not yet shipped: 7-day soak, chaos testing, production design-partner deployment. This is v0.1, not v1.0. Beta users wanted.
+Measured: 1x A100 at 32 RPS flooder, 2-tenant and 6-tenant, vLLM 0.19.1, Llama-3.1-8B. FIFO did not starve the quiet tenant there (1.56× of solo). Mechanism code path exercised cleanly at 70B TP=4 and N=8. Not yet validated: saturated-H100 regime (Gate 2.1b, flooder at 128 RPS or N=16). Not yet shipped: 7-day soak, chaos testing, production design-partner deployment. This is v0.1, not v1.0. Beta users wanted.
 
 ## Use of funds — $500K–$1.5M pre-seed
 

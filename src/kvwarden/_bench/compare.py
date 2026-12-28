@@ -21,11 +21,14 @@ from rich.table import Table
 class Reference:
     """Published reference numbers for one flavor.
 
+    Every figure leaves out the first 10 s of its run, in every arm
+    (``results/CORRECTIONS.md`` C8).
+
     ``solo_p99_ms`` is the no-contention baseline (Arm 0). ``fifo_p99_ms``
-    is the vanilla vLLM FIFO under flooder (Arm 1); present for the
+    is FIFO under flooder with no per-tenant limit (Arm 1); present for the
     2-tenant and n8 flavors where we ran the disconfirm arm, ``None`` for
     n6 where we only measured the rate-limit arm.
-    ``tokenbucket_p99_ms`` is the hero number (Arm 5b, post-warmup).
+    ``tokenbucket_p99_ms`` is the hero number (Arm 5b).
     ``ratio_of_solo`` is ``tokenbucket_p99_ms / solo_p99_ms`` —
     pre-computed so the user sees the same fold-change the launch post
     quotes.
@@ -46,19 +49,19 @@ REFERENCES: dict[str, Reference] = {
     "2tenant": Reference(
         flavor="2tenant",
         num_quiet=1,
-        solo_p99_ms=53.9,
-        fifo_p99_ms=1585.0,
+        solo_p99_ms=52.4,
+        fifo_p99_ms=81.5,
         tokenbucket_p99_ms=61.5,
-        ratio_of_solo=1.14,
+        ratio_of_solo=1.17,
         source="results/gate2_preprint_v3/",
     ),
     "n6": Reference(
         flavor="n6",
         num_quiet=5,
-        solo_p99_ms=53.9,
+        solo_p99_ms=52.4,
         fifo_p99_ms=None,
         tokenbucket_p99_ms=61.0,
-        ratio_of_solo=1.13,
+        ratio_of_solo=1.16,
         source="results/gate2_n6_v3/",
     ),
     "n8": Reference(
@@ -154,6 +157,10 @@ def render_comparison(
     )
 
     console.print(table)
+    console.print(
+        "[dim]Published p99s leave out the first 10 s of the run. Yours covers "
+        "the whole run, so a cold engine can make it look worse.[/dim]"
+    )
     console.print(
         f"[dim]Published source: {ref.source} · "
         "see docs/launch/gate0_launch_post.md for the methodology.[/dim]"

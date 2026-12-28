@@ -6,6 +6,8 @@
 
 ---
 
+> This is a dated log and is not rewritten. Its 1,585 ms, 29x, 26x and 1.14x figures were corrected in December 2026, see [CORRECTIONS C8](results/CORRECTIONS.md).
+
 ## Project Summary
 
 InferGrid is a middleware orchestration layer for LLM inference that sits on top of vLLM and SGLang. It provides per-tenant fairness on a shared engine, multi-model lifecycle, and OpenAI-compatible HTTP API on bare metal — no Kubernetes required.

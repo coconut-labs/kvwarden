@@ -212,6 +212,10 @@ In the v3 300 s preprint re-run on vLLM 0.19.1, Arm 1 reaches steady state with
 quiet p99 = 1,585 ms (n=321). The per-window p99 stays in 800-2,500 ms range —
 flat, not growing.
 
+> **C8 replaces the table and the actions below.** This entry trimmed the first 10 s from
+> Arm 5b only, and the per-window range quoted above for Arm 1 is wrong too. The text is kept
+> as it was, so the mistake stays readable.
+
 **Hero numbers (revised, vLLM 0.19.1, 300 s sustained):**
 
 | Arm | Quiet p99 | Sample size | Note |
@@ -232,3 +236,58 @@ flat, not growing.
 - For users pinning to vLLM 0.8.5 (an unusual choice; that version is ~12 months old),
   the original numbers still apply.
 
+---
+
+## C8: the 26x compared a trimmed run with an untrimmed one
+
+**Found and corrected:** December 2026.
+
+**Where:** C7 above, the README and its chart, the docs under `docs/`, the man pages,
+`src/kvwarden/_bench/compare.py`, the PyPI page of 0.1.6 and earlier, and coconutlabs.org.
+
+**What was wrong:** the published figures were 53.9 ms solo, 1,585 ms on FIFO and 61.5 ms with
+the token bucket, so 29x of solo, 1.14x of solo, and 26x between the two flooded arms. The first
+10 s were left out of the token-bucket run only. The solo and FIFO runs kept them.
+
+All seven quiet requests slower than 200 ms in the FIFO run were sent in its first 8 s. The
+token-bucket run started the same way: five such requests, the slowest 5,818 ms. We read this as
+engine warm-up. The engine logs of these runs were not kept, so that is an inference.
+
+C7 also says that Arm 1's per-window p99 "stays in 800-2,500 ms range". It does not. After the
+first window the 29 windows are between 57 and 88 ms.
+
+**Correct figures.** Quiet-tenant TTFT, 1x A100-SXM4 80GB, Llama-3.1-8B, vLLM 0.19.1, 300 s,
+flooder 32 RPS, quiet 1 RPS, 19 April 2026, one run per arm:
+
+| Arm | n | p50 | p99 | p99 of solo | p99 with nothing left out |
+|---|---:|---:|---:|---:|---:|
+| Arm 0 (solo) | 310 | 34.4 ms | **52.4 ms** | 1.00x | 53.9 ms (n=320) |
+| Arm 1 (FIFO, no rate limit) | 311 | 58.3 ms | **81.5 ms** | 1.56x | 1,585.1 ms (n=321) |
+| Arm 5b (token bucket) | 311 | 37.3 ms | **61.5 ms** | 1.17x | 1,230.2 ms (n=321) |
+
+FIFO against the token bucket is **1.3x**, with the first 10 s left out of both or kept in both.
+
+**What follows:**
+- This run does not show starvation. The runbook (`docs/launch/gate2_fairness_runbook.md`) set 2x
+  of solo as the line below which there is nothing to fix. FIFO is at 1.56x. Its slowest quiet
+  request after the first 10 s took 87.9 ms.
+- The token bucket does not remove the slow start.
+- The flooder pays: 6,488 of its 9,497 requests got a 429.
+- Part of the gap may be the machine. Each arm ran once, on its own rented machine. Two solo runs
+  on two machines gave 52.4 and 57.8 ms (the second is in `gate2_preprint_pod1_evidence/`).
+- N=6 (`gate2_n6_v3/`): 61.0 ms is unchanged, n=1456. Against 52.4 ms it is 1.16x of solo, not
+  1.13x, and the slowest tenant is at 1.24x, not 1.21x.
+- N=8 on H100 (`gate21_n8_20260421/`): unchanged. All three arms were trimmed the same way.
+- SGLang (`sglang_parity_20260421/`): the claim that SGLang's FIFO is 5.6x better than vLLM's
+  compared a trimmed SGLang run with the untrimmed vLLM one. With one rule it is the other way
+  round: 283.2 ms on SGLang, 81.5 ms on vLLM, about 3.5x slower.
+- The 523x on vLLM 0.8.5 is a separate 120 s run whose queue was still growing at the end. It is
+  not a steady-state figure and should not be cited as one.
+
+**Method:** `sorted(ttft)[int(n * 0.99)]` over successful requests, time measured from the first
+quiet request. `tests/unit/test_published_numbers.py` recomputes the figures from the CSVs, and
+`scripts/generate_launch_chart_v3.py` draws the chart from the same files.
+
+**Not changed:** the CHANGELOG entries of past releases, `PROGRESS.md`, which is a dated log, and
+the PyPI pages, which change only with a release. The PyPI page loads the chart from `main`, so it
+will show the corrected chart next to the old table until then.

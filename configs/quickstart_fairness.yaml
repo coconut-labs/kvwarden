@@ -5,11 +5,14 @@
 # per-tenant token-bucket rate limiting at the budget gate so a noisy
 # neighbor cannot starve a quiet tenant.
 #
-# Empirical anchor (from results/gate2_preprint_v3/, vLLM 0.19.1, 300s steady state):
-#   KVWarden FIFO under flooder, no rate-limit: quiet p99 = 1,585 ms
-#   This config (token-bucket rate-limit):       quiet p99 = 61.5 ms (1.14× solo)
+# Measured (results/gate2_preprint_v3/, 1x A100, vLLM 0.19.1, 300 s, first 10 s
+# left out of every arm, one run per arm, n=310 to 311):
+#   Solo, no flooder:                            quiet p99 = 52.4 ms
+#   KVWarden FIFO under flooder, no rate-limit:  quiet p99 = 81.5 ms (1.56× solo)
+#   This config (token-bucket rate-limit):       quiet p99 = 61.5 ms (1.17× solo)
+#   Older copies of this file gave a higher FIFO figure: results/CORRECTIONS.md C8.
 # Historical (vLLM 0.8.5, 120s — results/gate2_fairness_20260419/):
-#   Vanilla vLLM under flooder showed 523× starvation; fix still matters on 0.19.1.
+#   FIFO under flooder showed 523× starvation, with the queue still growing at 120 s.
 #
 # Try it:
 #   kvwarden serve --config configs/quickstart_fairness.yaml

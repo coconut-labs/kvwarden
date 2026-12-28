@@ -5,7 +5,7 @@ For someone considering contributing or weighing whether this architecture match
 ## Design principles
 
 - **Admission-layer, not engine-layer.** Everything kvwarden does happens in a Python process in front of vLLM/SGLang. No engine fork, no CUDA code, no kernel patch. The cost: we only have request-level knobs (admit / reject / delay), not per-step batcher knobs. The benefit: ships today against off-the-shelf vLLM 0.19.1+ and moves with upstream.
-- **Token bucket, not WFQ or DRR.** A per-tenant leaky bucket is enough to take the quiet-tenant p99 from 1,585 ms back to 61.5 ms under a 32-RPS flood. Weighted Fair Queuing needs a per-request work estimate; under variable-length LLM output that estimate is wrong often enough to make WFQ underperform a dumb bucket. See the "Why token-bucket and not X?" section below.
+- **Token bucket, not WFQ or DRR.** A per-tenant leaky bucket takes the quiet-tenant p99 from 81.5 ms on FIFO to 61.5 ms under a 32-RPS flood (solo is 52.4 ms; 1x A100, Llama-3.1-8B, vLLM 0.19.1, 300 s, first 10 s left out, one run per arm). Weighted Fair Queuing needs a per-request work estimate; under variable-length LLM output that estimate is wrong often enough to make WFQ underperform a dumb bucket. See the "Why token-bucket and not X?" section below.
 - **Single-node, not distributed.** One kvwarden process, one GPU box. Multi-node scheduling is the Dynamo/llm-d problem. The single-node gap (between `ollama run` and a K8s operator) is the one we fill.
 - **Middleware, not fork.** You run `pip install kvwarden` on top of a working `vllm serve`. If you can't run plain vLLM, kvwarden can't help. If you can, it is a drop-in in front.
 - **OpenAI API compatible.** Clients don't know kvwarden exists. The only wire protocol difference is an optional `X-Tenant-ID` header — if absent, everything lands on the `default` tenant and kvwarden degrades into a thin proxy.
@@ -96,7 +96,7 @@ Admission contract — there is no `AdmissionDecision` type. `AdmissionControlle
 
 ## Why token-bucket and not X?
 
-**Weighted Fair Queuing.** WFQ assigns virtual finish-times per packet using `size / weight`. For LLM requests that means estimating work — input tokens plus an `max_tokens` output budget, neither of which is a good proxy for actual generation time (stop tokens, dynamic batching, speculative decoding all invalidate it). When your work estimate is wrong by 5x on a fifth of requests, WFQ's ordering guarantees turn into ordering noise and you pay the complexity without the fairness. A token bucket makes no work estimate — it just rate-limits arrivals — and the empirical result (29x starvation down to 1.14x) is the tell.
+**Weighted Fair Queuing.** WFQ assigns virtual finish-times per packet using `size / weight`. For LLM requests that means estimating work — input tokens plus an `max_tokens` output budget, neither of which is a good proxy for actual generation time (stop tokens, dynamic batching, speculative decoding all invalidate it). When your work estimate is wrong by 5x on a fifth of requests, WFQ's ordering guarantees turn into ordering noise and you pay the complexity without the fairness. A token bucket makes no work estimate — it just rate-limits arrivals — and in our one run per arm it took the quiet tenant from 1.56x of solo to 1.17x. We have not measured WFQ against it.
 
 **Deficit Round Robin.** DRR tracks a per-flow deficit counter and drains quanta in rotation. It works when you have many small flows and want throughput fairness. kvwarden's common case is 2-10 tenants, one large engine queue, and a latency (TTFT) fairness goal. DRR's state per flow, plus the rotation pointer, is more machinery than a per-tenant `(tokens, last_refill)` pair, and the win over the bucket is marginal at these tenant counts. (We do still borrow one DRR-shaped idea: the optional `scheduling: drr` mode in the admission priority calculation adds `active_requests * 10` to each tenant's priority, so a tenant currently hogging in-flight slots drops behind quieter ones. That is a tie-breaker on admission ordering, not a replacement for the bucket.)
 
@@ -121,7 +121,7 @@ Issue #103 is the "name-truth" thrust — the work of actually wiring a tenant-a
 
 | Shape | Model | GPU(s) | Solo p99 TTFT | FIFO p99 under flood | Token-bucket p99 | Source |
 |---|---|---|---:|---:|---:|---|
-| Hero | Llama-3.1-8B | 1x A100 80GB | 53.9 ms | 1,585 ms (29x) | 61.5 ms (1.14x) | `results/gate2_preprint_v3/` |
+| Hero | Llama-3.1-8B | 1x A100 80GB | 52.4 ms | 81.5 ms (1.56x) | 61.5 ms (1.17x) | `results/gate2_preprint_v3/`, solo in `results/gate2_preprint_pod2_partial/` |
 | Scaling, dense 70B | Llama-3.1-70B TP=4 | 4x H100 80GB | 766.8 ms | not measured (see note) | 1,238.6 ms | `results/gate23_70b_tp4_20260421/` |
 | Scaling, MoE | Mixtral-8x7B TP=2 | 2x H100 80GB | 84.9 ms | 122.7 ms (1.45x) | 109.7 ms | `results/gate24_mixtral_20260421/` |
 

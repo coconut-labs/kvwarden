@@ -8,9 +8,11 @@
 **InferGrid main tip:** `810e2c2` (PR #89)
 **Total cost:** ~$0.94 (37 min; ceiling was $5)
 
+> **Correction, December 2026.** This page first said SGLang's FIFO was 5.6× better than vLLM's. It compared this run without its first 10 s to a vLLM run that kept them. With the first 10 s left out of both, the quiet tenant's FIFO p99 is 283.2 ms on SGLang and 81.5 ms on vLLM, so SGLang is about 3.5× **slower** here. One run per engine. The verdict name below comes from the criteria set before the run, which use the saturated solo arm of this page, and it does not mean fairer than vLLM. See [CORRECTIONS C8](../CORRECTIONS.md).
+
 ## Verdict: **SGLang-internally-fairer**
 
-Under contended FIFO the SGLang engine by itself delivers a quiet-tenant p99 that is **5.6× better** than vLLM's FIFO quiet p99 on the same workload (283 ms vs vLLM hero 1585 ms). InferGrid's token-bucket layer stacks on top of that and pulls quiet p99 the rest of the way down to near-solo levels (69 ms), within ~12% of the vLLM hero's bucket number. **Both cross-engine claims are validated:** the InferGrid engine-adapter surface is correct, and the rate-limit admission path works identically on SGLang as on vLLM.
+Under contended FIFO the quiet tenant's p99 on SGLang is 283 ms, about 3.5× vLLM's 81.5 ms on the same workload. InferGrid's token-bucket layer brings quiet p99 down to 69 ms, within ~12% of the vLLM hero's bucket number. **Both cross-engine claims are validated:** the InferGrid engine-adapter surface is correct, and the rate-limit admission path works identically on SGLang as on vLLM.
 
 Against the task's pre-committed verdict buckets:
 - **MATCH** requires FIFO quiet_p99 ≥ 10× solo. On SGLang the ratio is **0.81×** — so formally not MATCH (FIFO quiet is actually marginally *better* than the saturated-solo baseline because one quiet arrival per second barely perturbs a fully-loaded engine). The spirit of the claim — "works on both engines" — holds on the token-bucket arm (0.20× of solo, well under 1.5×).
@@ -38,15 +40,15 @@ Full-bench p99s (no warmup filter) are in `post_warmup.json`; they track the pos
 
 | | Arm 0 solo (task-given) | Arm 1 FIFO quiet_p99 | Arm 5b bucket quiet_p99 |
 |---|---:|---:|---:|
-| vLLM v3 hero reference | 53.9 ms | 1 585.1 ms | 61.5 ms |
+| vLLM v3 hero reference (post-10s, corrected) | 52.4 ms | 81.5 ms | 61.5 ms |
 | SGLang this run (post-10s) | 348.7 ms | **283.2 ms** | **69.1 ms** |
-| SGLang / vLLM ratio | 6.47× (not apples-to-apples, see note) | **0.18×** (SGLang ~5.6× fairer) | **1.12×** (parity) |
+| SGLang / vLLM ratio | 6.65× (not apples-to-apples, see note) | **3.5×** (SGLang slower) | **1.12×** (parity) |
 
 Arm 5b flooder-429 rate: SGLang 68.4% (6271/9171) vs vLLM v3 68.3% (6488/9497) — near-perfect parity on the admission layer.
 
 ### Note on Arm 0 solo comparability
 
-The task's Arm 0 spec (`flooder_rps=32 quiet_rps=0 num_quiet=0`) is a single tenant driving the engine to saturation — the p99 reported here (348.7 ms) is the tail of that saturated load. The vLLM v3 hero "solo=53.9" is an *unloaded* quiet-only baseline (`flooder_rps=0 quiet_rps=1`, matches `gate2_preprint_pod1_evidence/arm0_solo`, quiet_p99=62.5 ms; the 53.9 ms reference appears to be a post-warmup number not persisted in `summary.json`). The cross-engine ratio for Arm 0 is therefore not apples-to-apples; the load-bearing cross-engine comparisons are Arm 1 (contended FIFO) and Arm 5b (bucket), which *are* run with matched workloads on both engines.
+The task's Arm 0 spec (`flooder_rps=32 quiet_rps=0 num_quiet=0`) is a single tenant driving the engine to saturation — the p99 reported here (348.7 ms) is the tail of that saturated load. The vLLM v3 hero solo is an *unloaded* quiet-only baseline (`flooder_rps=0 quiet_rps=1`, from `gate2_preprint_pod2_partial/`: 53.9 ms for the whole run, 52.4 ms without the first 10 s). The cross-engine ratio for Arm 0 is therefore not apples-to-apples; the load-bearing cross-engine comparisons are Arm 1 (contended FIFO) and Arm 5b (bucket), which *are* run with matched workloads on both engines.
 
 ## Raw engine launch arguments (SGLang)
 

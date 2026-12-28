@@ -10,12 +10,12 @@ This is not a claim that we ran three models. It is a claim about what kind of m
 
 | Model | Arch | Params | GPU(s) | Solo p99 (ms) | FIFO p99 under flooder (ms) | Token-bucket p99 under flooder (ms) | Fairness ratio (TB p50 / solo p50) | Starvation delta (FIFO p99 / solo p99) |
 |---|---|---:|---|---:|---:|---:|---:|---:|
-| Llama-3.1-8B-Instruct | dense | 8B | 1x A100-SXM4 80GB | 53.9 | 1585.0 | 61.5 [1] | 1.07x [2] | 29.4x |
-| Llama-3.1-70B-Instruct | dense, TP=4 | 70B | 4x H100 SXM 80GB | 766.8 [3] | [not measured: FIFO-contended arm omitted; 8B FIFO carries the starvation baseline] | 1238.6 [3] | 1.07x | [not measured] |
+| Llama-3.1-8B-Instruct | dense | 8B | 1x A100-SXM4 80GB | 52.4 [1] | 81.5 [1] | 61.5 [1] | 1.08x [2] | 1.56x [1] |
+| Llama-3.1-70B-Instruct | dense, TP=4 | 70B | 4x H100 SXM 80GB | 766.8 [3] | [not measured: FIFO-contended arm omitted; no starvation baseline exists on vLLM 0.19.1, see [1]] | 1238.6 [3] | 1.07x | [not measured] |
 | Mixtral-8x7B-Instruct-v0.1 | MoE (8 experts, top-2), TP=2 | 46.7B total / 12.9B active | 2x H100 SXM 80GB | 84.9 | 122.7 [4] | 109.7 | 1.94x [5] | 1.45x [4] |
 
-[1] Post-warmup, first 10-second JIT window excluded per `results/CORRECTIONS.md` C7. Aggregate including warmup: 1230.2 ms.
-[2] Steady-state 8B p50 is ~30 ms vs 28.5 ms solo; 1.07x uses post-warmup steady-state p50s.
+[1] First 10 seconds left out of all three arms, n=310/311/311. With nothing left out: 53.9, 1585.1 and 1230.2 ms. Until December 2026 this table trimmed only the token-bucket arm, see `results/CORRECTIONS.md` C8. At 1.56x of solo, FIFO is below the 2x our runbook calls starvation.
+[2] p50 37.3 ms with the token bucket vs 34.4 ms solo, first 10 seconds left out of both.
 [3] 70B aggregate p99 is warmup-tail-dominated by per-tenant cold-starts (solo per-tenant p99 spread 29.9x, contended 26.4x — ratio carries, absolute includes ~2s cold-start).
 [4] Mixtral FIFO did not starve: 16-RPS flooder + 128-token outputs on 2x H100 TP=2 left engine headroom. Property of the workload, not of kvwarden. This gate validates fairness holds on MoE + TP, not MoE resilience under saturation.
 [5] 1.94x is engine-utilization delta (1 RPS solo vs 19 RPS offered), not admission-layer asymmetry — in the contended arm flood_p50 ≈ quiet_p50 (92.9 vs 93.1 ms).
@@ -33,7 +33,8 @@ The matrix does NOT prove:
 - **Long-context prompts.** All three used short fixed prompts (64-128 token outputs). Mixed-prompt-length (Gate 2.2) has not been crossed with 70B or MoE.
 - **Multi-node sharding.** All three ran single-node. TP=4 crossed GPU boundaries on NVLink within one H100 SXM box; 2+ nodes via InfiniBand is untested.
 - **Zero cost-of-fairness.** Admitted traffic is capped at the token-bucket rate — aggregate tokens/second is lower than unregulated FIFO. Fairness at a fixed cost, not free fairness.
-- **Engine saturation on Mixtral.** The FIFO arm didn't starve at this flooder rate. Re-proving starvation-recovery on MoE needs higher flooder RPS or a TP=1 engine.
+- **Engine saturation on Mixtral.** The FIFO arm didn't starve at this flooder rate. Showing recovery from starvation on MoE needs higher flooder RPS or a TP=1 engine.
+- **Starvation on 8B with vLLM 0.19.1.** FIFO reached 1.56x of solo at 32 RPS on an A100. The 523x figure is from vLLM 0.8.5, in a 120 s run whose queue was still growing.
 
 Next measurement: Gate 3 (N>=16 tenants) is the 90-day bet.
 
@@ -65,4 +66,4 @@ Only the 8B flavor has a single-command reproduce-hero path today. 70B and Mixtr
 | 70B dense, TP=4, 4x H100 | [`results/gate23_70b_tp4_20260421/`](../../results/gate23_70b_tp4_20260421/) | [`configs/gate23_fairness_70b_tp4.yaml`](../../configs/gate23_fairness_70b_tp4.yaml) |
 | Mixtral 8x7B MoE, TP=2, 2x H100 | [`results/gate24_mixtral_20260421/`](../../results/gate24_mixtral_20260421/) | [`configs/gate24_fairness_mixtral_tp2.yaml`](../../configs/gate24_fairness_mixtral_tp2.yaml) |
 
-Each results directory contains: `summary.json` per arm, `tenant_*.csv` per tenant, `server.log`, `pip_freeze.txt` for the engine pin, and the gate's `*_OUTCOME.md` with methodology and caveats. The 8B hero numbers also appear in `results/CORRECTIONS.md` C7, which documents the vLLM 0.8.5 → 0.19.1 version delta and the 10-second warmup-window exclusion all three gates use.
+Each results directory contains: `summary.json` per arm, `tenant_*.csv` per tenant, `server.log`, `pip_freeze.txt` for the engine pin, and the gate's `*_OUTCOME.md` with methodology and caveats. The 8B hero numbers also appear in `results/CORRECTIONS.md` C7, which documents the vLLM 0.8.5 → 0.19.1 version delta, and C8, which corrects the FIFO comparison.
