@@ -62,7 +62,7 @@ Honest caveats. This is validated at:
 - 300 s sustained bench, n=311–1,456 post-warmup
 
 **8/**
-With short prompts at 32 RPS, FIFO kept quiet users under 2× of solo on both A100 (1.56×) and H100. Not starvation. At 128 RPS on an H100, N=8, 180 s, the slowest quiet user's p99 was 109.0 ms on FIFO, 52.5 ms with the bucket, 45.0 ms solo.
+With short prompts at 32 RPS, FIFO kept quiet users under 2× of solo on both A100 (1.56×) and H100. Not starvation. At 128 RPS on an H100, N=8, 180 s, the slowest quiet user's p99 was 109.0 ms on FIFO, 52.5 ms with the bucket, 45.0 ms solo. All 7 together: 71.2 ms on FIFO, 51.0 ms with the bucket.
 
 **9/**
 Also not proven: "works at 70B." Gate 2.3 ran the same code path on Llama-3.1-70B TP=4 across 4× H100 cleanly — zero engine OOMs, zero NCCL errors, mechanism engages — but the offered-load TTFT delta there is 1.62× because the engine isn't starved. Scale-invariant code path, not scale-invariant starvation.

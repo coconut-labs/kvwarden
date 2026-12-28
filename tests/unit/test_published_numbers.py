@@ -87,13 +87,16 @@ WITHDRAWN = re.compile(
     r"(?<![\d.])(?:26|29|29\.4|1\.14)\s?(?:[x×]|times|-fold)|(?<![\d.])1[, ]?585"
 )
 CORRECTION = "> **Correction, December 2026.**"
+UNTRIMMED = "With nothing left out: 53.9, 1585.1 and 1230.2 ms."
 
 
 def withdrawn(text: str) -> list[str]:
     return [
         line
         for line in text.splitlines()
-        if WITHDRAWN.search(line) and not line.startswith(CORRECTION)
+        if WITHDRAWN.search(line)
+        and not line.startswith(CORRECTION)
+        and UNTRIMMED not in line
     ]
 
 
@@ -118,8 +121,6 @@ def test_withdrawn_figures_are_gone() -> None:
         for path in files
         if (found := withdrawn(path.read_text()))
     }
-    # The footnote lists the untrimmed values and says that is what they are.
-    hits.pop("docs/launch/frontier_coverage.md", None)
     assert hits == {}
 
 

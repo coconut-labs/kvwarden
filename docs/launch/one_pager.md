@@ -44,7 +44,7 @@ Gimlet is the only production competitor with fairness, and they're a managed mu
 
 ## Honest caveats
 
-Measured: 1x A100 at 32 RPS flooder, 2-tenant and 6-tenant, vLLM 0.19.1, Llama-3.1-8B. FIFO did not starve the quiet tenant there (1.56× of solo). At 128 RPS on 1x H100 (N=8, 180 s) the slowest quiet tenant's p99 was 109.0 ms on FIFO and 52.5 ms with the bucket, against 45.0 ms solo. Mechanism code path exercised cleanly at 70B TP=4 and N=8. Not yet done: a FIFO sweep on H100, so we don't know where between 32 and 128 RPS it passes 2×. Not yet shipped: 7-day soak, chaos testing, production design-partner deployment. This is v0.1, not v1.0. Beta users wanted.
+Measured: 1x A100 at 32 RPS flooder, 2-tenant and 6-tenant, vLLM 0.19.1, Llama-3.1-8B. FIFO did not starve the quiet tenant there (1.56× of solo). At 128 RPS on 1x H100 (N=8, 180 s) the slowest quiet tenant's p99 was 109.0 ms on FIFO and 52.5 ms with the bucket, against 45.0 ms solo. All 7 together: 71.2 ms on FIFO, 51.0 ms with the bucket. Mechanism code path exercised cleanly at 70B TP=4 and N=8. Not yet done: a FIFO sweep on H100, so we don't know where between 32 and 128 RPS it passes 2×. Not yet shipped: 7-day soak, chaos testing, production design-partner deployment. This is v0.1, not v1.0. Beta users wanted.
 
 ## Use of funds — $500K–$1.5M pre-seed
 

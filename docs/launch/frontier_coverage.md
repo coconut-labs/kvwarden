@@ -29,12 +29,12 @@ So engine-internal details are orthogonal to whether a fair admission policy pro
 ## What's NOT proven by this matrix
 
 The matrix does NOT prove:
-- **N > 8 tenants.** Published generalization caps at N=8 (8B). Gate 2.3 ran N=4 at 70B TP=4, Gate 2.4 ran N=4 at Mixtral TP=2. N=16 or N=32 is unmeasured — the Gate 3 bet in the 90-day plan.
+- **N > 8 tenants.** Published generalization caps at N=8 (8B). Gate 2.3 ran N=4 at 70B TP=4, Gate 2.4 ran N=4 at Mixtral TP=2. N=16 and N=32 ran once each on 1x H100, with the token bucket only (`results/h100_adversarial_sweep_20260421/`).
 - **Long-context prompts.** All three used short fixed prompts (64-128 token outputs). Mixed-prompt-length (Gate 2.2) has not been crossed with 70B or MoE.
 - **Multi-node sharding.** All three ran single-node. TP=4 crossed GPU boundaries on NVLink within one H100 SXM box; 2+ nodes via InfiniBand is untested.
 - **Zero cost-of-fairness.** Admitted traffic is capped at the token-bucket rate — aggregate tokens/second is lower than unregulated FIFO. Fairness at a fixed cost, not free fairness.
 - **Engine saturation on Mixtral.** The FIFO arm didn't starve at this flooder rate. Showing recovery from starvation on MoE needs higher flooder RPS or a TP=1 engine.
-- **Starvation in the 8B row.** FIFO reached 1.56x of solo there, at 32 RPS on an A100. On an H100 at 128 RPS with N=8 the slowest quiet tenant reached 2.4x (109.0 ms against 45.0 ms, `results/h100_adversarial_sweep_20260421/`). The 523x figure is from vLLM 0.8.5, in a 120 s run whose queue was still growing.
+- **Starvation in the 8B row.** FIFO reached 1.56x of solo there, at 32 RPS on an A100. On an H100 at 128 RPS with N=8 the slowest quiet tenant reached 2.4x (109.0 ms against 45.0 ms), and all 7 quiet tenants together 1.6x (71.2 ms; 51.0 ms with the bucket). See `results/h100_adversarial_sweep_20260421/`. The 523x figure is from vLLM 0.8.5, in a 120 s run whose queue was still growing.
 
 Next measurement: Gate 3 (N>=16 tenants) is the 90-day bet.
 

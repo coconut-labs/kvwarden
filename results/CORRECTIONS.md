@@ -277,7 +277,8 @@ FIFO against the token bucket is **1.3x**, with the first 10 s left out of both 
 - FIFO did pass 2x elsewhere, on 1x H100 with vLLM 0.19.1 and Llama-3.1-8B, first 10 s left out.
   At 128 RPS with 7 quiet tenants (180 s, `h100_adversarial_sweep_20260421/`) the slowest one's p99
   is 109.0 ms on FIFO and 52.5 ms with the token bucket, against 45.0 ms solo. All 7 together are at
-  71.2 ms on FIFO. With mixed prompt lengths at 32 RPS (`gate22_mixed_20260421/`) that report gives
+  71.2 ms on FIFO and 51.0 ms with the token bucket. The 109.0 rests on the two slowest of one
+  tenant's 186 requests. An interpolated p99 would be 90.2 ms, right at 2x. With mixed prompt lengths at 32 RPS (`gate22_mixed_20260421/`) that report gives
   231.8 ms on FIFO and 132.0 ms with the token bucket. Its baseline of 79.0 ms is a lone flooder,
   not a quiet tenant. Each is one run per arm.
 - The token bucket does not remove the slow start.
@@ -294,8 +295,9 @@ FIFO against the token bucket is **1.3x**, with the first 10 s left out of both 
   not a steady-state figure and should not be cited as one.
 
 **Method:** for the 2-tenant and N=6 figures, `sorted(ttft)[int(n * 0.99)]` over successful
-requests, time measured from the tenant's first request. N=8, SGLang and mixed-prompt figures are
-quoted as their reports give them, with interpolated percentiles that differ by up to 4%.
+requests, time measured from the tenant's first request. The H100 sweep and the mixed-prompt run use
+the same rule. The N=8 and SGLang figures are quoted as their reports give them, with interpolated
+percentiles that differ by up to 3%.
 `tests/unit/test_published_numbers.py` recomputes the p99s of the 2-tenant and N=6 runs, and
 `scripts/generate_launch_chart_v3.py` draws the chart from the same files.
 
