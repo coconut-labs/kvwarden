@@ -6,7 +6,7 @@ One page, read this first.
 
 Two tenants hit the same GPU. Tenant A sends one request per second. Tenant B floods at 32 RPS. vLLM has no notion of "tenant" — it drains its request queue in arrival order, so Tenant A's request sits behind whatever Tenant B submitted last.
 
-On A100 + Llama-3.1-8B + vLLM 0.19.1, with that 1-RPS-vs-32-RPS shape, the quiet tenant's p99 time-to-first-token goes from a 53.9 ms solo baseline to **1,585 ms under the flooder** — 29x worse. That is the FIFO admission behaviour you inherit from stock vLLM (or SGLang, or any engine that doesn't model tenants). See `results/gate2_preprint_v3/` for the full trace and `docs/launch/gate0_launch_post.md` for the narrative.
+On A100 + Llama-3.1-8B + vLLM 0.19.1, with that 1-RPS-vs-32-RPS shape, the quiet tenant's p99 time-to-first-token goes from a 52.4 ms solo baseline (n=310) to **81.5 ms under the flooder** (n=311), 1.56x. The run is 300 s, one per arm, with the first 10 s left out of each. That is FIFO admission with no per-tenant limit. It is slower, but by our own runbook (2x of solo) it is not starvation. An older figure here was far higher because it kept the first seconds after engine start, see `results/CORRECTIONS.md` C8. Raw data: `results/gate2_preprint_v3/`.
 
 The engine itself is fine. vLLM's continuous batcher is doing exactly what it should. The gap is that no one upstream of the engine is saying "you, tenant B, have already filled your share — wait."
 
@@ -16,7 +16,7 @@ kvwarden is a middleware process that sits between the client and the engine. Cl
 
 Between those two hops it runs a **per-tenant token bucket**. Each tenant has a bucket with a refill rate (requests per minute / 60) and a burst capacity. Every incoming request consumes one token. If the bucket is empty, the request is rejected with HTTP 429 before it ever reaches the engine queue. If the bucket has a token, the request passes a second gate (`AdmissionController`, bounded by `max_concurrent` in-flight to protect the engine from the throughput-saturation cliff) and is forwarded.
 
-With that one mechanism in place, on the same hardware and flood shape, the quiet tenant's p99 TTFT comes back to **61.5 ms — 1.14x the solo baseline.** The flooder still gets served; it just can't starve the other tenant any more.
+With that one mechanism in place, on the same hardware and flood shape, the quiet tenant's p99 TTFT is **61.5 ms** (n=311), 1.17x the solo baseline and about 1.3x better than FIFO. The flooder is still served up to its quota. 68% of its requests in that run got a 429.
 
 No engine fork, no CUDA code, no kernel patch. vLLM 0.19.1 off the shelf.
 
@@ -53,7 +53,7 @@ sequenceDiagram
     end
 ```
 
-Two gates, in that order. The token bucket is what produces the 29x-to-1.14x result; the admission controller is engine-overload protection (see the c=128 to c=256 TTFT cliff documented in `src/kvwarden/router/admission.py`).
+Two gates, in that order. The token bucket is what moves the quiet tenant from 1.56x to 1.17x of solo; the admission controller is engine-overload protection (see the c=128 to c=256 TTFT cliff documented in `src/kvwarden/router/admission.py`).
 
 ## Where the code lives
 

@@ -196,8 +196,8 @@ This is the mechanism that makes KVWarden different from running vLLM alone.
 Two tenants share one engine. Tenant A sends 32 requests/sec, Tenant B sends
 1. vLLM's continuous-batch scheduler is tenant-blind by design: it sees a
 stream of requests and tries to maximize throughput. Under contention,
-Tenant B's p99 TTFT collapses from 53.9 ms (solo) to 1,585 ms -- a 29x
-degradation. Tenant B experiences "noisy neighbor TTFT roulette."
+Tenant B's p99 TTFT went from 52.4 ms (solo) to 81.5 ms, 1.56x, in our run
+on vLLM 0.19.1. That is slower, not starved. Your engine may differ.
 
 ## The fix
 
@@ -208,17 +208,18 @@ the engine. Each tenant has:
 - `rate_limit_burst` how many requests may spike before throttle kicks in
 
 Over-budget requests get 429'd at the gate before they reach the engine.
-The engine never saturates; Tenant B stays near solo TTFT.
+Tenant B stays closer to its solo TTFT.
 
 ## The numbers
 
-Single A100-SXM4 80GB, Llama-3.1-8B, vLLM 0.19.1, 300s sustained:
+Single A100-SXM4 80GB, Llama-3.1-8B, vLLM 0.19.1, 300 s, one run per arm,
+first 10 s left out of each (n = 310, 311, 311):
 
 | Arm                              | Quiet p99 TTFT | vs. solo |
 |----------------------------------|---------------:|---------:|
-| Solo (no contention)             |       53.9 ms  |     1.0x |
-| KVWarden FIFO (no rate-limit)   |      1,585 ms  |      29x |
-| KVWarden + token bucket         |       61.5 ms  |    1.14x |
+| Solo (no contention)             |       52.4 ms  |     1.0x |
+| KVWarden FIFO (no rate-limit)   |       81.5 ms  |    1.56x |
+| KVWarden + token bucket         |       61.5 ms  |    1.17x |
 
 ## Tuning
 
@@ -297,7 +298,8 @@ kvwarden bench reproduce-hero --flavor 2tenant
 Runs the same 2-tenant bench that produced the published result: one quiet
 tenant at 1 RPS, one flooder at 32 RPS, 300 seconds against an already-running
 engine. On A100 + Llama-3.1-8B-Instruct + vLLM 0.19.1 the quiet tenant lands
-at ~61.5 ms p99 TTFT against a 1585 ms FIFO baseline.
+at 61.5 ms p99 TTFT against 81.5 ms on FIFO, with the first 10 s left out of
+both. The number this command prints covers the whole run.
 
 Flavors:
 

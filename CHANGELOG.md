@@ -14,6 +14,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the pro
 
 - **Cache-pressure-aware admission.** kvwarden polls vLLM's `vllm:kv_cache_usage_perc` gauge (250 ms cadence) and scales admission priority by engine cache load. Same budget gate, smarter gating. Honest scope: 0.2 reacts to *global* cache pressure, not per-tenant pressure (the gauge has no tenant label). Per-tenant cache visibility waits on the LMCache substrate in 0.3+. RFC: [`docs/rfcs/T2-cache-pressure-admission.md`](docs/rfcs/T2-cache-pressure-admission.md). Tracker: [#103](https://github.com/coconut-labs/kvwarden/issues/103). Gated on the M4 Path C measure-first probe (2026-05-13 → 2026-05-19).
 
+### Corrected
+
+- **The 26x figure is withdrawn.** It compared a kvwarden run without its first 10 s to a FIFO run that kept them. With the first 10 s left out of every arm, the quiet tenant's p99 TTFT is 52.4 ms solo (n=310), 81.5 ms on FIFO and 61.5 ms with the token bucket (n=311 each), so FIFO is about 1.3x slower, not 26x, and does not starve the quiet tenant (1x A100, Llama-3.1-8B, vLLM 0.19.1, 300 s, one run per arm). The README, chart, docs, man pages and the published reference in `kvwarden bench reproduce-hero` are corrected, and `tests/unit/test_published_numbers.py` recomputes them from the raw CSVs. The statement under 0.1.6 that every published number still stands was wrong for this one. Details: [`results/CORRECTIONS.md`](results/CORRECTIONS.md) C8.
+
 ## [0.1.6] — unreleased — dependency hygiene
 
 Maintenance release. No behaviour change to the router, the admission gate, or the tenant budget — every published number still stands and no bench was re-run. What changed is the dependency surface and the CI gates around it.

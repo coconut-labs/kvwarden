@@ -53,6 +53,8 @@ Hard cap: $5.00. Target: ~$3. Actual: **$1.64** — under cap, but the spend pro
 
 ## Launch narrative implication
 
+> **Note, December 2026.** The A100 result named below was corrected: FIFO is at 1.56× of solo there, not starvation. See [CORRECTIONS C8](../CORRECTIONS.md).
+
 Unchanged from Gate 2.1 (PR #81): the H100 N=8 result at flooder_rps=32 stays the on-record claim — `1.05× of solo baseline at N=8, 0% quiet error rate, flooder 429'd at 68%`, with the regime caveat that the engine was not saturated at 32 RPS (in_flight peak <64). The "does fairness hold under saturation on H100" question stays open. **v0.1 launch post should not claim H100 generalizes A100's saturated-FIFO-starvation result; it should retain the existing regime caveat.** A100's Gate 2-FAIRNESS already CONFIRMED saturation behavior (29× FIFO starvation → 1.14× post-token-bucket at 32 RPS solo-vs-flood); that is the launch hero already.
 
 ## Recovery options (not executed this session)
