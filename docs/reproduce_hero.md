@@ -23,9 +23,19 @@ Finishes in ~5 min. Writes results to `./kvwarden-reproduce-<timestamp>/`.
 
 | Flag | Tenants | Published quiet p99 | Ratio vs solo |
 |---|---|---:|---:|
-| `--flavor 2tenant` (default) | 1 flooder + 1 quiet | 61.5 ms | 1.14x |
-| `--flavor n6`                | 1 flooder + 5 quiet | 61.0 ms | 1.13x |
+| `--flavor 2tenant` (default) | 1 flooder + 1 quiet | 61.5 ms | 1.17x |
+| `--flavor n6`                | 1 flooder + 5 quiet | 61.0 ms | 1.16x |
 | `--flavor n8`                | 1 flooder + 7 quiet | 50.4 ms | 1.05x |
+
+Published figures leave out the first 10 s of the run. The p99 this tool
+prints covers the whole run, so requests sent right after the engine starts
+can push it far above the published one. Our own 2-tenant run gives 61.5 ms
+without the first 10 s and 1,230 ms with them. To compare like with like,
+drop the first 10 s of `tenant_quiet_*.csv` by `submit_time`.
+
+The 2tenant FIFO reference is 81.5 ms, also without the first 10 s. The much
+higher figure published before December 2026 kept them, see
+[CORRECTIONS C8](../results/CORRECTIONS.md).
 
 Each flavor expects its matching YAML on the server side:
 
@@ -69,11 +79,11 @@ measurement, the reference, and the delta ratio.
   "user_result": {
     "quiet_aggregate_p99_ms": 61.8,
     "flooder_p99_ms": 1720.0,
-    "flooder_429_rate": 0.94
+    "flooder_429_rate": 0.68
   },
   "reference": {
     "tokenbucket_p99_ms": 61.5,
-    "ratio_of_solo": 1.14,
+    "ratio_of_solo": 1.17,
     "source": "results/gate2_preprint_v3/"
   }
 }

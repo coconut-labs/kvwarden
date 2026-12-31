@@ -24,7 +24,7 @@ The author conceded; the PR went stale. This isn't hostile — it's a consistent
 
 A careful skeptic will notice [PR #29366 — SJF Scheduling Policy](https://github.com/vllm-project/vllm/pull/29366) was APPROVED by maintainer `@hmellor` (HuggingFace + vLLM core team) 2025-12-18, and [PR #30545 — OpenAI `service_tier`](https://github.com/vllm-project/vllm/pull/30545) is in active review. Doesn't that contradict the argument? No. Both are **per-request** policy — they use fields already on the request object (prompt length, arrival time, OpenAI `service_tier` hint) with no notion of *who* sent it.
 
-Rate-limit-by-tenant is different in kind: it requires identity, quota state, a refill clock, and a lifecycle that outlives any single request. KVWarden's token bucket fires *before* admission (quiet-tenant p99 TTFT: 1,585 ms vanilla → 61.5 ms with KVWarden). Upstreaming that forces vLLM to own tenancy state, auth config, and quota lifecycle — the exact concerns `@ywang96` flagged as "non-trivial maintenance overhead" that "isn't OpenAI standard."
+Rate-limit-by-tenant is different in kind: it requires identity, quota state, a refill clock, and a lifecycle that outlives any single request. KVWarden's token bucket fires *before* admission (quiet-tenant p99 TTFT: 81.5 ms on FIFO, 61.5 ms with KVWarden, 1x A100, first 10 s left out). Upstreaming that forces vLLM to own tenancy state, auth config, and quota lifecycle — the exact concerns `@ywang96` flagged as "non-trivial maintenance overhead" that "isn't OpenAI standard."
 
 ### 3. Engine-version churn makes in-engine middleware a liability
 

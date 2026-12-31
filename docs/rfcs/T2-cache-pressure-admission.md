@@ -10,7 +10,7 @@
 
 ## Motivation
 
-The product is named kvwarden. The name promises KV-cache wardening. v0.1 is admission-only — Gate 2-FAIRNESS hero (1× A100, Llama-3.1-8B, 32 RPS flooder vs 1 RPS quiet) shows per-tenant token-bucket admission cuts p99 quiet-tenant TTFT from 28,716 ms to 74 ms (1.35× solo). That win is real. It is upstream of the KV cache by every meaningful definition.
+The product is named kvwarden. The name promises KV-cache wardening. v0.1 is admission-only — Gate 2-FAIRNESS hero (1× A100, Llama-3.1-8B, 32 RPS flooder vs 1 RPS quiet) shows per-tenant token-bucket admission cuts p99 quiet-tenant TTFT from 28,716 ms to 74 ms (1.35× solo) on vLLM 0.8.5, in a 120 s run whose FIFO queue was still growing. On vLLM 0.19.1 the same comparison is 81.5 ms to 61.5 ms, see [CORRECTIONS C8](../../results/CORRECTIONS.md). Either way it is upstream of the KV cache.
 
 The earlier RFC (#116) proposed extending fairness into eviction: tenant-aware `reuse_score` ordering inside `CacheManager._evict_from_tier`. Three greps on 2026-04-28 invalidated the foundational assumption underneath that plan:
 
