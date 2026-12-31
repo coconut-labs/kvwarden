@@ -7,7 +7,7 @@
 ## How to customize per recipient
 
 - **Change:** the first sentence's hook — mirror something specific you saw in their job post, GitHub profile, blog, or talk. A name-drop of their stack beats a generic "saw your team is hiring."
-- **Keep constant:** the hero number (1,585 → 61.5 ms), the engine/model (vLLM 0.19.1, Llama-3.1-8B), the ask (20 min, no deck), and the honest framing that you're researching whether the problem shows up in their traffic.
+- **Keep constant:** the hero number (81.5 → 61.5 ms, first 10 s left out of both), the engine/model (vLLM 0.19.1, Llama-3.1-8B), the ask (20 min, no deck), and the honest framing that you're researching whether the problem shows up in their traffic.
 - **Do NOT say:** "I'd love to demo," "we've built the future of," "beta access," or anything implying a sales motion. No calendar links in the first email — let them propose.
 
 ---
@@ -18,7 +18,7 @@
 
 Hi [name],
 
-I'm a solo engineer researching how small ML teams handle tenant fairness when a few models share one GPU — I just shipped a reproducible measurement where, on vLLM 0.19.1 serving Llama-3.1-8B on one A100, a quiet user's p99 TTFT drops from 1,585 ms to 61.5 ms once a per-tenant rate limit sits at the admission gate. I'm trying to figure out whether that starvation pattern shows up in real production traffic, or whether I've only found a benchmark artifact. You look like someone who'd actually know: you [one-sentence specific observation from their work — e.g., "run inference for multiple customer models at [company]" or "maintain [open-source router]"]. Could I steal 20 minutes to ask about your setup — no deck, no pitch, just questions? If the answer is no that's fine, and if the answer is yes I'll send a Google Meet for whatever slot works.
+I'm a solo engineer researching how small ML teams handle tenant fairness when a few models share one GPU — I just shipped a reproducible measurement where, on vLLM 0.19.1 serving Llama-3.1-8B on one A100, a quiet user's p99 TTFT under a flood drops from 81.5 ms to 61.5 ms once a per-tenant rate limit sits at the admission gate. I'm trying to figure out whether the gap gets worse than that in real production traffic. You look like someone who'd actually know: you [one-sentence specific observation from their work — e.g., "run inference for multiple customer models at [company]" or "maintain [open-source router]"]. Could I steal 20 minutes to ask about your setup — no deck, no pitch, just questions? If the answer is no that's fine, and if the answer is yes I'll send a Google Meet for whatever slot works.
 
 Thanks,
 Shrey Patel

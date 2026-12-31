@@ -28,7 +28,7 @@
       "id": 1,
       "type": "timeseries",
       "title": "TTFT p99 per tenant (noisy-neighbor alert)",
-      "description": "p99 time-to-first-token, broken out by tenant. If one tenant's line climbs while another stays flat, you have a starvation event. This is the metric the launch claim 'quiet within 1.35x of solo' lives or dies on.",
+      "description": "p99 time-to-first-token, broken out by tenant. If one tenant's line climbs while another stays flat, you have a starvation event. This is the metric the published 2-tenant figures are about.",
       "datasource": {"type": "prometheus", "uid": "prometheus"},
       "gridPos": {"h": 9, "w": 24, "x": 0, "y": 0},
       "targets": [

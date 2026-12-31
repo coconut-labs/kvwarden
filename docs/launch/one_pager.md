@@ -4,13 +4,13 @@
 
 ## The problem
 
-Multi-tenant LLM inference on a shared engine is a starvation problem. vLLM's continuous-batch scheduler is tenant-blind by design: once a flooder fills the engine queue, every other user's request sits behind flooder prefills. Every existing solution that fixes this requires Kubernetes (Dynamo, llm-d, Mammoth, AIBrix) or accepts no-fairness (Ollama, vanilla vLLM/SGLang). The "multi-tenant on a small shared box without K8s" cell is empty.
+Multi-tenant LLM inference on a shared engine is a fairness problem. vLLM's continuous-batch scheduler is tenant-blind by design: once a flooder fills the engine queue, every other user's request sits behind flooder prefills. Every existing solution that fixes this requires Kubernetes (Dynamo, llm-d, Mammoth, AIBrix) or accepts no-fairness (Ollama, vanilla vLLM/SGLang). The "multi-tenant on a small shared box without K8s" cell is empty.
 
 ## The wedge
 
 Three things engines cannot do internally:
 
-1. **Per-tenant token-bucket rate limiting at the budget gate** — load-bearing mechanism, validated empirically. Quiet-tenant p99 TTFT under contention: 1,585 ms (FIFO) → 61.5 ms (KVWarden's token bucket), 1.14× of the solo baseline, A100 + vLLM 0.19.1, 300 s sustained, n=311. Generalized to N=6 tenants at 61.0 ms aggregate p99 (1.13× of solo).
+1. **Per-tenant token-bucket rate limiting at the budget gate** — load-bearing mechanism, validated empirically. Quiet-tenant p99 TTFT under contention: 81.5 ms (FIFO) → 61.5 ms (KVWarden's token bucket), about 1.3×. Solo is 52.4 ms, so 1.17× of solo. 1x A100, Llama-3.1-8B, vLLM 0.19.1, 300 s, first 10 s left out of every arm, n=310 to 311, one run per arm. At N=6 tenants the bucket gives 61.0 ms aggregate p99 (1.16× of solo). An earlier version claimed a far larger gap, see [CORRECTIONS C8](../../results/CORRECTIONS.md).
 2. **Multi-model lifecycle on a single GPU** — frequency+recency eviction, hot-swap routing, no K8s.
 3. **OpenAI-compatible HTTP API** in front of multiple engines, so app code doesn't change.
 
@@ -36,15 +36,15 @@ Gimlet is the only production competitor with fairness, and they're a managed mu
 - **Landing page:** kvwarden.org with waitlist.
 - **Code:** 4,100 LOC src, 2,900 LOC tests, ~200 unit tests passing, CI-gated lint + format.
 - **Empirical gate ladder v0.2 — 4 gates, 3 CONFIRM + 1 PASS:**
-  - Gate 2.1 (N=8 tenants, A100, Llama-3.1-8B): CONFIRM
-  - Gate 2.4 (Mixtral-8×7B MoE, 2×A100 TP=2): CONFIRM with engine-headroom caveat
+  - Gate 2.1 (N=8 tenants, 1x H100, Llama-3.1-8B): CONFIRM
+  - Gate 2.4 (Mixtral-8×7B MoE, 2×H100 TP=2): CONFIRM with engine-headroom caveat
   - Gate 2.3 (Llama-3.1-70B, 4×H100 TP=4): CONFIRM — mechanism scales 8B→70B and 1-GPU→TP=4; p50 ratio flat (1.03× at 8B → 1.07× at 70B)
   - Gate 2.2 (mixed prompt-length distribution): PASS
 - **Total compute spend across full experimental arc:** ~$24 on RunPod, self-funded.
 
 ## Honest caveats
 
-Validated: A100 starvation regime at 32 RPS flooder, 2-tenant and 6-tenant, vLLM 0.19.1, Llama-3.1-8B. Mechanism code path exercised cleanly at 70B TP=4 and N=8. Not yet validated: saturated-H100 regime (Gate 2.1b on deck, bumps flooder to 128 RPS or N=16 to force H100 starvation). Not yet shipped: 7-day soak, chaos testing, production design-partner deployment. This is v0.1, not v1.0. Beta users wanted.
+Measured: 1x A100 at 32 RPS flooder, 2-tenant and 6-tenant, vLLM 0.19.1, Llama-3.1-8B. FIFO did not starve the quiet tenant there (1.56× of solo). At 128 RPS on 1x H100 (N=8, 180 s) the slowest quiet tenant's p99 was 109.0 ms on FIFO and 52.5 ms with the bucket, against 45.0 ms solo. All 7 together: 71.2 ms on FIFO, 51.0 ms with the bucket. Mechanism code path exercised cleanly at 70B TP=4 and N=8. Not yet done: a FIFO sweep on H100, so we don't know where between 32 and 128 RPS it passes 2×. Not yet shipped: 7-day soak, chaos testing, production design-partner deployment. This is v0.1, not v1.0. Beta users wanted.
 
 ## Use of funds — $500K–$1.5M pre-seed
 

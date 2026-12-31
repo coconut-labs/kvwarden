@@ -42,12 +42,12 @@ $ kvwarden bench reproduce-hero --flavor=2tenant
 **Viewer sees:** the start of the reproduce-hero run — banner line showing flavor, RPS, duration, plus the Rich progress bar for "bench flavor=2-tenant" at `0/300s`.
 
 ### 0:05-0:15 — the bench (time-lapsed)
-**Voiceover:** "Under vanilla FIFO the quiet tenant gets starved. With kvwarden's admission gate — one YAML knob — the same workload recovers."
+**Voiceover:** "On plain FIFO the flood slows the quiet tenant down. With a per-tenant limit, one YAML knob, it stays closer to its solo speed."
 **Editing:** speed-ramp the 300s of progress bar advancing into about 8-10s of footage. Keep the ETA field visible so viewers see the bar is real, just compressed.
 **Viewer sees:** the progress bar sweeping `0/300s` to `300/300s` with the ETA counting down.
 
 ### 0:15-0:25 — the result
-**Voiceover:** "Quiet-tenant p99 TTFT lands at sixty-one-point-five milliseconds. One-point-one-four times solo baseline. The FIFO reference from the same config was sixteen-hundred milliseconds — twenty-six-times worse."
+**Voiceover:** "Our published run: sixty-one-point-five milliseconds at p99 for the quiet tenant, against eighty-one-point-five on FIFO and fifty-two-point-four alone. First ten seconds left out of each." (Read your own take's number from the table, and say so if it covers the whole run.)
 **Viewer sees:** the final Rich comparison table rendered by `reproduce-hero` — observed column vs `REFERENCES["2tenant"]` column, the quiet-tenant row highlighted. The closing line `OVERALL: CONFIRMS reference within tolerance` is the hero frame — hold on it for 3 full seconds.
 
 ### 0:25-0:30 — CTA
@@ -91,7 +91,7 @@ $ kvwarden bench reproduce-hero --help
 **Viewer sees:** the reproduce-hero help output showing `--flavor` with choices `2tenant | n6 | n8`, plus the model and duration flags.
 
 ### 0:15-0:25 — the published numbers
-**Voiceover:** "Gate 2-FAIRNESS on A100: solo baseline fifty-four milliseconds. Vanilla FIFO under load — sixteen-hundred milliseconds, twenty-nine-times starvation. Same workload with kvwarden's admission gate — sixty-one-point-five milliseconds, one-point-one-four times solo."
+**Voiceover:** "Gate 2-FAIRNESS on one A100, p99 for the quiet tenant: fifty-two-point-four milliseconds alone. Eighty-one-point-five on FIFO under load. Sixty-one-point-five with kvwarden's per-tenant limit. First ten seconds left out of each."
 **Viewer sees:** cut to an overlay (static image, not terminal) showing the published Gate 2-FAIRNESS comparison chart from the LP. Hold for 10 seconds. This is the hero data the LP already leads with.
 
 ### 0:25-0:30 — CTA
