@@ -6,6 +6,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the pro
 
 ## [Unreleased]
 
+### Fixed
+
+- **Request slots no longer leak before admission.** A `max_tokens` of `null`, or one sent as text, failed the request with a 500 and kept its tenant slot until restart. A request cancelled while waiting for the engine also kept its tenant slot, and could keep an engine slot too. So could a wait that timed out in the same moment it was admitted, and a stream cancelled while its engine connection was closing. All of these now give their slots back. `null` is treated like a missing `max_tokens`. A `max_tokens` that is not a number is scheduled last. In both cases the body reaches the engine unchanged, and the engine decides whether it is valid.
+
 ### Planned for v0.2.0 (mid-June 2026)
 
 - **Cache-pressure-aware admission.** kvwarden polls vLLM's `vllm:kv_cache_usage_perc` gauge (250 ms cadence) and scales admission priority by engine cache load. Same budget gate, smarter gating. Honest scope: 0.2 reacts to *global* cache pressure, not per-tenant pressure (the gauge has no tenant label). Per-tenant cache visibility waits on the LMCache substrate in 0.3+. RFC: [`docs/rfcs/T2-cache-pressure-admission.md`](docs/rfcs/T2-cache-pressure-admission.md). Tracker: [#103](https://github.com/coconut-labs/kvwarden/issues/103). Gated on the M4 Path C measure-first probe (2026-05-13 → 2026-05-19).
