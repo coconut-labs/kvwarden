@@ -111,7 +111,7 @@ def test_guard_leaves_other_figures_alone(good: str) -> None:
 
 
 def test_withdrawn_figures_are_gone() -> None:
-    files = [REPO / "README.md", REPO / "research_roadmap.md"]
+    files = [REPO / "README.md", REPO / "CLAUDE.md", REPO / "research_roadmap.md"]
     files += sorted((REPO / "docs").rglob("*.md"))
     files += sorted((REPO / "configs").glob("*.yaml"))
     files += sorted((REPO / "src").rglob("*.py"))

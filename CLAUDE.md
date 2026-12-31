@@ -7,7 +7,7 @@ what. All policy lives one layer above the engine boundary.
 ## Commands
 
 ```
-pytest tests/unit/ -q        # 480 pass, no GPU
+pytest tests/unit/ -q        # no GPU needed
 ruff check src/ tests/
 ruff format --check src/ tests/
 ```
@@ -80,8 +80,11 @@ without detail.
 per-tenant token bucket at the budget gate (`tenant/manager.py:73`), DRR
 priority composition (`WorkloadRouter.route_request`, `router/router.py`), length-bucketed
 concurrency gate (`router/admission.py`). Measured on A100 + Llama-3.1-8B +
-vLLM 0.19.1: quiet-tenant p99 TTFT 53.9 ms solo, 1,585 ms behind a flooder
-under FIFO, 61.5 ms post-warmup with the token bucket (1.14× solo).
+vLLM 0.19.1, 300 s, one run per arm, first 10 s left out of every arm:
+quiet-tenant p99 TTFT 52.4 ms solo, 81.5 ms behind a flooder under FIFO,
+61.5 ms with the token bucket (1.17× solo). FIFO is about 1.3× slower, which
+is not starvation. Older, larger figures are withdrawn, see
+`results/CORRECTIONS.md` C8.
 v0.1.6 itself was dependency hygiene — runtime deps 144 MB/27 packages →
 33 MB/18, four advisories cleared, `pip-audit` added to CI.
 
@@ -91,7 +94,7 @@ v0.1.6 itself was dependency hygiene — runtime deps 144 MB/27 packages →
 priority composition. Identity at zero pressure, so v0.1 behavior is
 recovered exactly when the cache is cold.
 
-Slice 1 has landed on `feat/cache-pressure-shadow`: the curve, the poller,
+Slice 1 is on `main` and not released yet: the curve, the poller,
 and shadow-mode recording behind the `cache_pressure_admission` config
 block, off by default. It measures the lever and does not pull it — the
 priority reaching `AdmissionController.acquire` is unchanged. Slice 2 is
