@@ -19,7 +19,7 @@ Tenant-fair LLM inference on one GPU. Sits in front of vLLM/SGLang, rate-limits 
 
 FIFO is about 1.3x slower than the token bucket at p99. This is one run per arm, each on its own rented machine, and the flooder pays for it: 68% of its requests get a 429. By our own runbook (2x of solo) this run does not show starvation.
 
-> **Correction, December 2026.** This page used to say 1,585 ms against 61.5 ms, or 26x. That left the first 10 s out of the kvwarden run and kept them in the FIFO run. With one rule for both, the gap is about 1.3x. Details: [CORRECTIONS C8](https://github.com/coconut-labs/kvwarden/blob/main/results/CORRECTIONS.md).
+> **Correction, December 2026.** This page used to say 1,585 ms against 61.5 ms, which is 26x. That left the first 10 s out of the kvwarden run and kept them in the FIFO run. With one rule for both, the gap is about 1.3x. Details: [CORRECTIONS C8](https://github.com/coconut-labs/kvwarden/blob/main/results/CORRECTIONS.md).
 
 Ten lines of YAML. No application code change. Raw artifacts: [`results/gate2_preprint_v3/`](https://github.com/coconut-labs/kvwarden/tree/main/results/gate2_preprint_v3/) (both flooded runs) and [`results/gate2_preprint_pod2_partial/`](https://github.com/coconut-labs/kvwarden/tree/main/results/gate2_preprint_pod2_partial/) (solo).
 
@@ -97,7 +97,7 @@ kvwarden is the "shared GPU, a handful of tenants, no cluster" cell. If you alre
 
 ## How it works
 
-A thin orchestration layer (~3,500 LOC src) sits between your app and vLLM/SGLang. On request arrival, a per-tenant token bucket decides admit-or-429 before the request reaches the engine queue. Admitted requests flow through a length-bucketed admission controller and a DRR priority scheduler, then out to the engine subprocess kvwarden manages. Engines never see tenant identity; kvwarden does, and that's the entire trick. Multi-model lifecycle (freq+recency eviction, hot-swap) lives at the same layer. The HTTP API is OpenAI-compatible so your client code doesn't change.
+A thin orchestration layer (about 6,500 lines of Python) sits between your app and vLLM/SGLang. On request arrival, a per-tenant token bucket decides admit-or-429 before the request reaches the engine queue. Admitted requests flow through a length-bucketed admission controller and a DRR priority scheduler, then out to the engine subprocess kvwarden manages. Engines never see tenant identity; kvwarden does, and that's the entire trick. Multi-model lifecycle (freq+recency eviction, hot-swap) lives at the same layer. The HTTP API is OpenAI-compatible so your client code doesn't change.
 
 Deeper read and the component diagram live in [`docs/architecture/overview.md`](https://github.com/coconut-labs/kvwarden/blob/main/docs/architecture/overview.md).
 
@@ -149,7 +149,7 @@ ruff check src/ tests/
 ruff format --check src/ tests/
 ```
 
-CI runs these on Python 3.11, 3.12 and 3.13; a red PR cannot merge.
+CI runs the tests on Python 3.11, 3.12 and 3.13; a red PR cannot merge.
 
 ## Honesty log
 

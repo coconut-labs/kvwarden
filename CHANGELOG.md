@@ -12,7 +12,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the pro
 
 ## [0.1.7] — 2026-12-31 — corrected numbers, slot leak fixed
 
-The page on PyPI said FIFO makes a quiet tenant wait 26x longer than kvwarden does. That is withdrawn, see "Corrected" below. 0.1.6 can lose request slots until it is restarted, see "Fixed", so upgrading is recommended. No benchmark was re-run for this release, and the new shadow mode has no measured result.
+The page on PyPI gave 1,585 ms on FIFO against 61.5 ms with kvwarden, about 26x. That is withdrawn, see "Corrected" below. 0.1.6 can lose request slots until it is restarted, see "Fixed", so upgrading is recommended. No benchmark was re-run for this release, and the new shadow mode has no measured result.
 
 ### Added
 
@@ -25,6 +25,7 @@ The page on PyPI said FIFO makes a quiet tenant wait 26x longer than kvwarden do
 ### Corrected
 
 - **The 26x figure is withdrawn.** It compared a kvwarden run without its first 10 s to a FIFO run that kept them. With the first 10 s left out of every arm, the quiet tenant's p99 TTFT is 52.4 ms solo (n=310), 81.5 ms on FIFO and 61.5 ms with the token bucket (n=311 each), so FIFO is about 1.3x slower, not 26x, and does not starve the quiet tenant (1x A100, Llama-3.1-8B, vLLM 0.19.1, 300 s, one run per arm). The README, chart, docs, man pages and the published reference in `kvwarden bench reproduce-hero` are corrected, and `tests/unit/test_published_numbers.py` recomputes them from the raw CSVs. The statement under 0.1.6 that every published number still stands was wrong for this one. Details: [`results/CORRECTIONS.md`](results/CORRECTIONS.md) C8.
+- **`kvwarden bench reproduce-hero`** compares with the corrected figures. The share of the flooder's requests that get a 429 is given as 68%, not over 90%.
 - **README.** Links work on the PyPI page too, and 0.2 no longer has the June date that passed.
 
 ## [0.1.6] — 2026-08-08 — dependency hygiene
