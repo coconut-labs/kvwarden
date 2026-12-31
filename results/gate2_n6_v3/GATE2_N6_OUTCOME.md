@@ -7,6 +7,8 @@
 **Config:** `configs/gate2_fairness_token_bucket_n6.yaml` (max_concurrent=384, rate_limit_rpm=600, rate_limit_burst=10, scheduling=drr)
 **Spend:** ~$0.50 (single pod, ~15 min)
 
+> **Correction, December 2026.** The ratios below divide by a solo p99 of 53.9 ms, which kept the first 10 s of the solo run. With the first 10 s left out of both it is 52.4 ms, so the aggregate is 1.16× of solo (not 1.13×), the slowest tenant 1.24× (not 1.21×), and the N=2 run 1.17× (not 1.14×). The p99s themselves are unchanged. See [CORRECTIONS C8](../CORRECTIONS.md).
+
 ## Headline
 
 **The token-bucket per-tenant fairness guarantee scales linearly to N=6 tenants.**
@@ -51,7 +53,7 @@ the strongest test of the per-tenant token-bucket mechanism we've shipped to dat
   Aggregate p99 including warmup: 2078 ms (one outlier per tenant from cold-start).
 - Same Poisson arrivals per tenant (independent RNG seeds).
 - All 5 quiet tenants and the flooder share a single vLLM engine (Llama-3.1-8B).
-- Flooder rejected requests: 6488 / 9497 = 68% (rate-limit at 10 RPS doing its job).
+- Flooder rejected requests: 6460 / 9469 = 68% (rate-limit at 10 RPS doing its job).
 
 ## What this DOESN'T claim
 

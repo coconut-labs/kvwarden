@@ -99,7 +99,7 @@ admission_queue_size: 1024
 | `configs/gate1_admission.yaml` | Pre-pivot single-model admission test | Gate 1.5 DISCONFIRM (single-model admission doesn't help) |
 | `configs/gate2_fairness_token_bucket.yaml` | **Recommended starting point for multi-tenant single-model** | Gate 2-FAIRNESS Arm 5b CLEAN CONFIRM |
 | `configs/gate2_fairness_drr_ratelimit.yaml` | Rate limit with default sliding-window-equivalent burst — has the warmup transient documented in OUTCOME | Reference only; prefer the token-bucket config |
-| `configs/gate2_fairness_fifo.yaml` | Demonstrates the no-fairness baseline (FIFO + wide cap = vanilla vLLM behavior) | Gate 2-FAIRNESS Arm 1 (the 523× starvation) |
+| `configs/gate2_fairness_fifo.yaml` | Demonstrates the no-fairness baseline (FIFO + wide cap, no per-tenant limit) | Gate 2-FAIRNESS Arm 1. 523× on vLLM 0.8.5 with a queue still growing at 120 s; 1.56× of solo on vLLM 0.19.1 (CORRECTIONS C8) |
 
 ---
 
