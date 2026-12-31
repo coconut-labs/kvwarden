@@ -377,19 +377,23 @@ def _port_free(port: int) -> bool:
 def _stop_group(proc: subprocess.Popen) -> None:
     """Stop a process and everything it started, the engine's workers too."""
     for sig, wait_s in ((signal.SIGTERM, 30), (signal.SIGKILL, 10)):
-        try:
-            os.killpg(proc.pid, sig)
-        except ProcessLookupError:
-            break
         end = time.time() + wait_s
         while time.time() < end:
-            proc.poll()
             try:
-                os.killpg(proc.pid, 0)
-            except ProcessLookupError:
+                os.killpg(proc.pid, sig)
+            except (ProcessLookupError, PermissionError):
+                # Nothing is left to signal. macOS says "not permitted" for a
+                # group that is only exiting processes, and every member is
+                # ours, so it cannot mean anything else. The process itself may
+                # need a moment more before it can be reaped.
+                try:
+                    proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    pass
                 return
+            sig = 0  # signalled once, from here on only look
+            proc.poll()
             time.sleep(0.2)
-    proc.poll()
 
 
 def _gpu(query: str) -> str:
