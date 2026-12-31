@@ -94,7 +94,8 @@ v0.1.6 itself was dependency hygiene — runtime deps 144 MB/27 packages →
 priority composition. Identity at zero pressure, so v0.1 behavior is
 recovered exactly when the cache is cold.
 
-Slice 1 is on `main` and not released yet: the curve, the poller,
+Slice 1 is on `main` and part of v0.1.7, which is prepared and not published
+yet: the curve, the poller,
 and shadow-mode recording behind the `cache_pressure_admission` config
 block, off by default. It measures the lever and does not pull it — the
 priority reaching `AdmissionController.acquire` is unchanged. Slice 2 is
