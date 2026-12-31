@@ -90,6 +90,12 @@ arm1_drr_only_baseline: &arm1_drr_only_baseline
 # p99 TTFT delta < 1.2×, the M5a implementation cannot beat it; ship
 # (c) disconfirm and skip the W4-W6 build.
 #
+# CHANGED 2026-12-24, before any GPU run: 300 requests in 30 s at 4x hardly
+# changes what the engine sees, because rate_limit_rpm already allows only 10
+# per second. The Modal probe uses 60 in 30 s at 12.8x. See "Run it on Modal"
+# in docs/runbooks/gate3_kv_eviction.md. The harness flags exist now, so the
+# note below is history.
+#
 # OPERATOR NOTE: the bench harness today does NOT support an injected
 # priority-bias flag. Arm 2 requires a small bench-side extension —
 # either (i) a `--bias-flooder-priority MULTIPLIER --bias-after-N-reqs N`

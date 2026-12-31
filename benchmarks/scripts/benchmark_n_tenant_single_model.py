@@ -341,9 +341,10 @@ async def send_one(
             tenant=tenant_id,
             request_id=request_id,
             submit_time=submit,
-            ttft_ms=0.0,
+            # Keep a first token that did arrive. The row still counts as an error.
+            ttft_ms=(first_token_time - submit) * 1000 if first_token_time else 0.0,
             total_latency_ms=(time.time() - submit) * 1000,
-            tokens_out=0,
+            tokens_out=tokens_out,
             prompt_tokens=prompt_tokens,
             error="timeout",
         )
